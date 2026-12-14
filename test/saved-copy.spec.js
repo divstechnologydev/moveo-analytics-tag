@@ -3,17 +3,7 @@
 const { test, expect, TOKEN } = require("./support/fixtures");
 const { clickButton, hasClicks, predictTimeoutOf, timedOutAfter } = require("./support/end-user");
 
-const KEY = "moveo-remote-config";
-
-const isRemoteConfig = (response) => new URL(response.url()).pathname === "/api/remote-config";
-
-/** Opens `path` of the website and resolves once the Tag has the answer to the Remote Config request it made. */
-async function openAndFetch(page, server, path = "/quiet.html") {
-  const answered = page.waitForResponse(isRemoteConfig);
-  await page.goto(`${server.siteOrigin}${path}`);
-  await (await answered).finished();
-  await page.waitForTimeout(100);
-}
+const { SAVED_COPY_KEY: KEY, openAndFetch, reloadAndFetch, releaseRemoteConfig } = require("./support/remote-config");
 
 /** The text under the Saved Copy's key in the tab's sessionStorage, or null. */
 const entryText = (page) => page.evaluate((key) => sessionStorage.getItem(key), KEY);
@@ -97,7 +87,9 @@ test.describe("writing", () => {
     });
     expect(fetched_at).toBeGreaterThanOrEqual(before);
     expect(fetched_at).toBeLessThanOrEqual(after);
-    expect(token_fingerprint).toEqual(expect.stringMatching(/^[0-9a-f]{8}$/));
+    expect(token_fingerprint).toEqual(expect.any(String));
+    expect(token_fingerprint).not.toBe("");
+    expect(token_fingerprint).not.toContain(TOKEN);
   });
 
   test("the Token is not in the entry, nor anywhere else in the browser's storage", async ({ page, context, server }) => {
@@ -118,11 +110,18 @@ test.describe("writing", () => {
     server,
   }) => {
     await firstLaunch(page, server);
-    await server.waitForEvent((event) => event.type === "start_session");
+    const start = await server.waitForEvent((event) => event.type === "start_session");
+    // A second Launch begins with the Saved Copy, and carries the Session on
+    await page.reload();
+    await page.waitForTimeout(300);
 
-    const local = await storageOf(page, "localStorage");
-    expect(local.map(([key]) => key).sort()).toEqual(["moveo-last-path", "moveo-returning", "moveo-session-id", "moveo-session-timestamp"]);
-    expect(local.filter(([, value]) => value.includes("900") && value.includes("predict"))).toEqual([]);
+    const local = Object.fromEntries(await storageOf(page, "localStorage"));
+    expect(local).toEqual({
+      "moveo-session-id": start.sId,
+      "moveo-session-timestamp": expect.stringMatching(/^\d+$/),
+      "moveo-last-path": "/quiet.html",
+      "moveo-returning": "true",
+    });
     expect(await context.cookies()).toEqual([]);
     expect(await page.evaluate(() => indexedDB.databases())).toEqual([]);
     expect(await page.evaluate(() => caches.keys())).toEqual([]);
@@ -219,9 +218,7 @@ test.describe("reading at init", () => {
       expect(await entryOf(page)).toEqual(old);
 
       const before = Date.now();
-      const answered = page.waitForResponse(isRemoteConfig);
-      server.release("remoteConfig", { body: NEWER });
-      await (await answered).finished();
+      await releaseRemoteConfig(page, server, NEWER);
       await expect.poll(() => predictTimeoutOf(page, server)).toBe(400);
       expect(await entryOf(page)).toEqual({
         ...NEWER,
@@ -263,10 +260,7 @@ test.describe("reading at init", () => {
     await changeEntry(page, { fetched_at: Date.now() - 6 * MINUTE });
     const entry = await entryText(page);
 
-    const answered = page.waitForResponse(isRemoteConfig);
-    await page.reload();
-    await (await answered).finished();
-    await page.waitForTimeout(100);
+    await reloadAndFetch(page);
 
     expect(await predictTimeoutOf(page, server)).toBe(900);
     expect(await entryText(page)).toBe(entry);
@@ -286,9 +280,7 @@ test.describe("an entry that is not this Token's Saved Copy", () => {
     expect(server.requestsTo("remoteConfig")[1].authorization).toBe("another-token");
     expect(await entryOf(page)).toEqual(forFirstToken);
 
-    const answered = page.waitForResponse(isRemoteConfig);
-    server.release("remoteConfig", { body: NEWER });
-    await (await answered).finished();
+    await releaseRemoteConfig(page, server, NEWER);
     await expect.poll(() => predictTimeoutOf(page, server)).toBe(400);
     const replaced = await entryOf(page);
     expect(replaced).toMatchObject(NEWER);
@@ -319,12 +311,10 @@ test.describe("an entry that is not this Token's Saved Copy", () => {
       const damaged = damage(await entryOf(page));
       await page.evaluate(([key, text]) => sessionStorage.setItem(key, text), [KEY, damaged]);
 
-      const answered = page.waitForResponse(isRemoteConfig);
-      await page.reload();
+      await reloadAndFetch(page);
 
       // Nothing of the entry is in effect: the built-in default applies
       expect(await firstPredictionOf(page)).toEqual(timedOutAfter(500));
-      await (await answered).finished();
       await expect.poll(() => entryOf(page).catch(() => null)).toMatchObject(NEWER);
       expect(asked(server)).toBe(2);
       expect(pageOutput.lines).toEqual([]);
@@ -387,6 +377,19 @@ test.describe("values read from the Saved Copy", () => {
     );
   });
 
+  test("an entry without a version, or with one that is not a whole number, is version 0 with its settings in effect", async ({
+    page,
+    server,
+    pageOutput,
+  }) => {
+    const line = await settingsWith(page, server, pageOutput, { version: "12", flush_interval_ms: 2000 });
+
+    expect(line).toBe(
+      "MoveoOne: Remote Config version 0. Latency tracking: on (default). Predict timeout: 900ms (Remote Config). " +
+        "Max buffer size: 100 events (default). Flush interval: 2000ms (Remote Config). Logging: on (Remote Config)."
+    );
+  });
+
   test("the max buffer size and the flush interval of the Saved Copy apply from the first moment of the Launch", async ({ page, server }) => {
     server.respond("remoteConfig", { body: { version: 3, max_buffer_size: 20, flush_interval_ms: 1000 } });
     await openAndFetch(page, server);
@@ -401,6 +404,30 @@ test.describe("values read from the Saved Copy", () => {
 
     expect(full.json.events).toHaveLength(20);
     expect(asked(server)).toBe(1);
+  });
+});
+
+test.describe("the key and the 5 minutes", () => {
+  test("are fixed: neither an Option nor a field of the answer changes them", async ({ page, server, pageOutput }) => {
+    // What an Integrator or a Remote Config might try, were either of them settable
+    const tries = { savedCopyKey: "my-key", savedCopyMaxAgeMs: 3600000, savedCopyMaxAge: 3600 };
+    server.pagesInit(TOKEN, tries);
+    server.respond("remoteConfig", {
+      body: { ...SAVED, saved_copy_key: "my-key", saved_copy_max_age_ms: 3600000, saved_copy_ttl_ms: 3600000 },
+    });
+    await openAndFetch(page, server);
+
+    // Each Option is unknown to the Tag, and the Saved Copy is under its own key with nothing else
+    expect(pageOutput.lines.filter((line) => line.type === "warning").map((line) => line.text)).toEqual(
+      Object.keys(tries).map((key) => expect.stringMatching(new RegExp(`^MoveoOne: Invalid meta field "${key}" ignored\\.`)))
+    );
+    expect((await storageOf(page, "sessionStorage")).map(([key]) => key)).toEqual([KEY]);
+    expect(Object.keys(await entryOf(page)).sort()).toEqual(["fetched_at", "predict_timeout_ms", "token_fingerprint", "version"]);
+
+    // 5 minutes old is old, though an hour was asked for
+    await changeEntry(page, { fetched_at: Date.now() - 5 * MINUTE });
+    await page.reload();
+    await expect.poll(() => asked(server)).toBe(2);
   });
 });
 

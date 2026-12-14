@@ -109,9 +109,11 @@
     const SAVED_COPY_YOUNG_FOR_MS = 5 * 60 * 1000;
 
     // The Saved Copy of the Token with this fingerprint: its Remote Config, read with the same
-    // checks as a received one because the entry is not trusted, and its age in milliseconds,
-    // which is negative when its time is in the future. Undefined when there is none: no entry,
-    // one that is not of the expected shape, one for another Token, or no sessionStorage to read.
+    // checks as a received one because the entry is not trusted; its age in milliseconds, which
+    // is negative when its time is in the future; and whether it is young enough to spare the
+    // request. A time in the future tells nothing of the age, so such a copy is not young.
+    // Undefined when there is none: no entry, one that is not of the expected shape, one for
+    // another Token, or no sessionStorage to read.
     function readSavedCopy(tokenFingerprint) {
       let text;
       try {
@@ -123,7 +125,8 @@
       if (entry === undefined || entry.token_fingerprint !== tokenFingerprint || !Number.isFinite(entry.fetched_at)) {
         return undefined;
       }
-      return { remoteConfig: readRemoteConfig(entry), ageMs: Date.now() - entry.fetched_at };
+      const ageMs = Date.now() - entry.fetched_at;
+      return { remoteConfig: readRemoteConfig(entry), ageMs, young: ageMs >= 0 && ageMs < SAVED_COPY_YOUNG_FOR_MS };
     }
 
     // Keeps `remoteConfig`, received now, as the Saved Copy of the Token with this fingerprint:
@@ -296,11 +299,9 @@
       startRemoteConfig() {
         const saved = this.savedCopy;
         if (saved) {
-          // A time in the future tells nothing of the age, so such a copy is not young
-          const young = saved.ageMs >= 0 && saved.ageMs < SAVED_COPY_YOUNG_FOR_MS;
           const age = saved.ageMs < 0 ? "its time is in the future" : `${Math.floor(saved.ageMs / 1000)}s old`;
-          this.log(`Saved Copy of the Remote Config in use, ${age}: ${young ? "no request in this Launch" : "fetching a new one"}.`);
-          if (young) return;
+          this.log(`Saved Copy of the Remote Config in use, ${age}: ${saved.young ? "no request in this Launch" : "fetching a new one"}.`);
+          if (saved.young) return;
         } else {
           this.log("No Saved Copy of the Remote Config: fetching it.");
         }
