@@ -209,7 +209,7 @@ test("the three keys cause no warning, with any value; a key the Tag does not kn
   expect(pageOutput.lines).toEqual([
     {
       type: "warning",
-      text: 'MoveoOne: Invalid meta field "colour" ignored. Allowed fields: appVersion, predictTimeout, maxBufferSize, flushInterval, logging, calculateLatency. Note: libVersion is automatically included.',
+      text: 'MoveoOne: Invalid meta field "colour" ignored. Allowed fields: appVersion, calculateLatency, predictTimeout, maxBufferSize, flushInterval, logging. Note: libVersion is automatically included.',
     },
   ]);
   expect(pageOutput.errors).toEqual([]);

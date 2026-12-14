@@ -375,7 +375,7 @@ npx playwright test --headed               # watch the browser
 ```
 
 - `test/*.spec.js`: the tests. They assert on what a website and Moveo One can see: the requests the Tag sends, what `predict` returns, what is printed to the console and what is in browser storage.
-- `test/support/`: the Tag build, the test server (`tag-server.js`) and the Playwright fixtures.
+- `test/support/`: the Tag build, the test server (`tag-server.js`), the Playwright fixtures, and helpers for what an End User does on the test pages and for answering the Remote Config request.
 - `test/pages/`: the pages the tests open, a multi-page website (`site/`) and a single-page app that changes the path with the history API (`app/`).
 - `test/released/`: the source of the Tag as last released. `released-parity.spec.js` runs it and the current Tag through the same pages and End User actions and requires the same events from both, apart from times, Session ids and `libVersion`. When a version is released, replace the file with that version's source.
 

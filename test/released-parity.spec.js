@@ -103,7 +103,7 @@ for (const [name, browse, expectedActions] of [
   ["a multi-page website", browseWebsite, ["page_view", "viewport_size", "appear", "disappear", "click", "form_change", "hover", "scroll"]],
   ["a single-page app", useApp, ["page_view", "viewport_size", "appear", "disappear", "click"]],
 ]) {
-  test(`on ${name}, the Tag sends the same events as the released Tag`, async ({ context, server, builtTags }) => {
+  test(`on ${name}, the Tag sends the same events as the released Tag`, async ({ context, server, builtTags, pageOutput }) => {
     test.setTimeout(60000);
 
     const released = await eventsOfSession({ context, server, tagFile: builtTags.released, browse });
@@ -116,5 +116,7 @@ for (const [name, browse, expectedActions] of [
     expect(current[0].sId).not.toBe(released[0].sId);
 
     expect(comparable(current)).toEqual(comparable(released));
+    // The console is the same too: neither Tag printed anything
+    expect(pageOutput.lines).toEqual([]);
   });
 }

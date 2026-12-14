@@ -3,6 +3,8 @@
 const { test, expect, TOKEN } = require("./support/fixtures");
 const { clickButton } = require("./support/end-user");
 const { openWith, releaseRemoteConfig, initWith } = require("./support/remote-config");
+const { buildTag } = require("./support/build-tag");
+const path = require("node:path");
 
 /** The text of every line the page printed. */
 const printed = (pageOutput) => pageOutput.lines.map((line) => line.text);
@@ -46,8 +48,8 @@ async function clickAndFlush(page) {
 }
 
 const settingsLine = ({ version, predictTimeout, logging, latency }) =>
-  `MoveoOne: Remote Config version ${version}. Predict timeout: ${predictTimeout}. Max buffer size: 100 events (default). ` +
-  `Flush interval: 1000ms (Option). Logging: ${logging}. Latency tracking: ${latency}.`;
+  `MoveoOne: Remote Config version ${version}. Latency tracking: ${latency}. Predict timeout: ${predictTimeout}. ` +
+  `Max buffer size: 100 events (default). Flush interval: 1000ms (Option). Logging: ${logging}.`;
 
 test.describe("the logging key of init", () => {
   test("logging: true makes the Tag print its log, and is not an unknown key", async ({ page, server, pageOutput }) => {
@@ -81,8 +83,8 @@ test.describe("the logging key of init", () => {
         {
           type: "warning",
           text:
-            'MoveoOne: Invalid meta field "colour" ignored. Allowed fields: appVersion, predictTimeout, maxBufferSize, ' +
-            "flushInterval, logging, calculateLatency. Note: libVersion is automatically included.",
+            'MoveoOne: Invalid meta field "colour" ignored. Allowed fields: appVersion, calculateLatency, predictTimeout, ' +
+            "maxBufferSize, flushInterval, logging. Note: libVersion is automatically included.",
         },
         {
           type: "warning",
@@ -111,6 +113,46 @@ test.describe("the logging key of init", () => {
 
     expect(printed(pageOutput).filter((text) => text.startsWith("MoveoOne: Option "))).toEqual([]);
   });
+});
+
+test("an Option that was clamped or ignored is logged again when the Remote Config turns logging on", async ({ page, server, pageOutput }) => {
+  server.respond("remoteConfig", { hold: true });
+  await openQuiet(page, server, { predictTimeout: 99, maxBufferSize: "big" });
+  expect(pageOutput.lines).toEqual([]);
+
+  await releaseRemoteConfig(page, server, { version: 2, logging_enabled: true });
+
+  // The first lines of the log; whatever the Tag does next is logged after them
+  expect(printed(pageOutput).slice(0, 4)).toEqual([
+    "MoveoOne: Remote Config version 2 received.",
+    "MoveoOne: Option predictTimeout: 99 is outside 100 to 5000, using 100",
+    "MoveoOne: Option maxBufferSize ignored: not a whole number",
+    "MoveoOne: Remote Config version 2. Latency tracking: on (default). Predict timeout: 100ms (Option). " +
+      "Max buffer size: 100 events (default). Flush interval: 5000ms (default). Logging: on (Remote Config).",
+  ]);
+});
+
+test("a Tag whose built-in event address is not an address logs that it asks for no Remote Config", async ({
+  page,
+  server,
+  pageOutput,
+  tagBuild,
+}, testInfo) => {
+  server.serveTag(
+    buildTag({
+      sourceFile: path.join(__dirname, "..", "src", "moveo-one.js"),
+      apiUrl: new URL(server.apiUrl).pathname, // a path alone is no address to take an origin from
+      dolphinUrl: server.dolphinUrl,
+      minify: tagBuild === "minified",
+      outFile: testInfo.outputPath("tag-without-event-address.js"),
+    })
+  );
+  server.pagesInit(TOKEN, { logging: true });
+  await page.goto(`${server.siteOrigin}/quiet.html`);
+  await server.waitForRequest("events");
+
+  expect(printed(pageOutput)).toContain("MoveoOne: Remote Config not fetched: the built-in event address cannot be read as an address.");
+  expect(server.requestsTo("remoteConfig")).toEqual([]);
 });
 
 test.describe("the values in effect", () => {
@@ -283,7 +325,7 @@ test.describe("what the log holds", () => {
 
   test("a Token the browser quotes in an error is not printed", async ({ page, server, pageOutput }) => {
     // A Token that cannot be sent as a header: every request with it is refused by the browser
-    const token = "tok-9f3a7c21e5☃";
+    const token = `${SECRET_TOKEN}☃`;
     await page.addInitScript((token) => {
       // Some browsers quote the header's value in the error; the Chrome the tests drive does not, so it is made to
       const browserFetch = window.fetch;
@@ -298,7 +340,7 @@ test.describe("what the log holds", () => {
 
     const lines = printed(pageOutput);
     expect(lines).toContain("MoveoOne: Failed to send events: Window.fetch: [Token] is an invalid header value.");
-    expect(lines.filter((text) => text.includes("9f3a7c21e5"))).toEqual([]);
+    expect(lines.filter((text) => text.includes(SECRET_TOKEN))).toEqual([]);
   });
 });
 

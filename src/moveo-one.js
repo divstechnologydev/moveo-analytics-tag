@@ -14,11 +14,11 @@
     // min and max. This is the only place the ranges are written, for Options and for received
     // values alike; they must agree with the ranges of the other Moveo One clients.
     const SETTINGS = {
+      calculateLatency: { label: "Latency tracking", remoteField: "latency_tracking_enabled", builtIn: true },
       predictTimeout: { label: "Predict timeout", remoteField: "predict_timeout_ms", min: 100, max: 5000, unit: "ms", builtIn: 500 },
       maxBufferSize: { label: "Max buffer size", remoteField: "max_buffer_size", min: 10, max: 5000, unit: " events", builtIn: 100 },
       flushInterval: { label: "Flush interval", remoteField: "flush_interval_ms", min: 1000, max: 300000, unit: "ms", builtIn: 5000 },
       logging: { label: "Logging", remoteField: "logging_enabled", builtIn: false },
-      calculateLatency: { label: "Latency tracking", remoteField: "latency_tracking_enabled", builtIn: true },
     };
 
     const isOnOff = (setting) => typeof SETTINGS[setting].builtIn === "boolean";
@@ -126,11 +126,11 @@
         this.token = token;
         this.buffer = [];
         // The Options the Integrator set; a setting that is not among them has its built-in default
-        const notes = [];
-        this.options = readOptions(options, (line) => notes.push(line));
+        // A line for each value that was clamped or ignored, logged with the values in effect
+        this.optionNotes = [];
+        this.options = readOptions(options, (line) => this.optionNotes.push(line));
         // The Remote Config in use. It is replaced as a whole, never changed field by field.
         this.remoteConfig = NO_REMOTE_CONFIG;
-        notes.forEach((line) => this.log(line));
         this.context = "WEB_STATIC";
         this.type = "STATIC_WEBSITE";
         this.storageSource = "local";
@@ -217,8 +217,11 @@
         console.log(`MoveoOne: ${text}`);
       }
 
-      // Logs the Remote Config version and each setting in effect with its source
+      // Logs the Options that were not used as given, the Remote Config version and each setting
+      // in effect with its source. Called at init and whenever a Remote Config is received, so the
+      // lines are also there when it is the Remote Config that turns logging on.
       logSettings() {
+        this.optionNotes.forEach((line) => this.log(line));
         const values = Object.keys(SETTINGS).map((setting) => {
           const { value, source } = this.settingAndSource(setting);
           const shown = isOnOff(setting) ? (value ? "on" : "off") : `${value}${SETTINGS[setting].unit}`;
@@ -227,16 +230,15 @@
         this.log([`Remote Config version ${this.remoteConfig.version}.`, ...values].join(" "));
       }
 
-      // The two handlers of a request the Tag does not wait for, as arguments of `then`: they log
-      // an answer that is not a success by its HTTP status and a request with no answer by its
-      // error's message.
-      loggingFailure(what) {
-        return [
+      // Logs how a request the Tag does not wait for ended, if it failed: an answer that is not a
+      // success by its HTTP status, a request with no answer by its error's message.
+      logIfFailed(what, request) {
+        request.then(
           (response) => {
             if (!response.ok) this.log(`${what}: HTTP status ${response.status}`);
           },
-          (error) => this.log(`${what}: ${failureText(error)}`),
-        ];
+          (error) => this.log(`${what}: ${failureText(error)}`)
+        );
       }
 
       // Ask for the Remote Config in the background. Called once, by MoveoOne.init: this is the only
@@ -935,7 +937,7 @@
   
         // For outbound links and page unloads, we need maximum reliability
         // Use fetch with keepalive and additional optimizations
-        fetch(API_URL, {
+        this.logIfFailed("Failed to send an event at once", fetch(API_URL, {
           method: "POST",
           headers: {
             Authorization: this.token,
@@ -945,7 +947,7 @@
           keepalive: true, // Ensures request completes even if page unloads
           // Additional options for better reliability
           signal: AbortSignal.timeout(3000), // 3 second timeout for faster response
-        }).then(...this.loggingFailure("Failed to send an event at once"));
+        }));
       }
   
       loadUserDataFromStorage() {
@@ -2285,7 +2287,7 @@
             const dataToSend = [...this.buffer];
             this.buffer = [];
             const data = JSON.stringify({ events: dataToSend });
-            fetch(API_URL, {
+            this.logIfFailed("Failed to send events before unload", fetch(API_URL, {
               method: "POST",
               headers: {
                 Authorization: this.token,
@@ -2294,7 +2296,7 @@
               body: data,
               keepalive: true, // Ensures request completes even if page unloads
               signal: AbortSignal.timeout(5000), // 5 second timeout
-            }).then(...this.loggingFailure("Failed to send events before unload"));
+            }));
           }
   
           // Update session timestamp
@@ -2308,7 +2310,7 @@
             const dataToSend = [...this.buffer];
             this.buffer = [];
             const data = JSON.stringify({ events: dataToSend });
-            fetch(API_URL, {
+            this.logIfFailed("Failed to send events on pagehide", fetch(API_URL, {
               method: "POST",
               headers: {
                 Authorization: this.token,
@@ -2317,7 +2319,7 @@
               body: data,
               keepalive: true,
               signal: AbortSignal.timeout(5000),
-            }).then(...this.loggingFailure("Failed to send events on pagehide"));
+            }));
           }
   
           // Update session timestamp
@@ -2534,14 +2536,14 @@
         // How many, never the events themselves
         this.log(`Sending ${dataToSend.length} ${dataToSend.length === 1 ? "event" : "events"}`);
   
-        fetch(API_URL, {
+        this.logIfFailed("Failed to send events", fetch(API_URL, {
           method: "POST",
           headers: {
             Authorization: this.token,
             "Content-Type": "application/json",
           },
           body: JSON.stringify({ events: dataToSend }),
-        }).then(...this.loggingFailure("Failed to send events"));
+        }));
       }
   
       // Enhanced click tracking for all elements with text
@@ -3336,7 +3338,7 @@
           };
 
           // Send latency data asynchronously without affecting client performance
-          fetch(latencyEndpoint, {
+          this.logIfFailed("Failed to send latency data", fetch(latencyEndpoint, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -3345,7 +3347,7 @@
             body: JSON.stringify(latencyPayload),
             keepalive: true, // Ensure request completes even if page unloads
             signal: AbortSignal.timeout(5000) // 5 second timeout
-          }).then(...this.loggingFailure("Failed to send latency data"));
+          }));
 
         } catch (error) {
           // Silently handle errors to not affect client performance
