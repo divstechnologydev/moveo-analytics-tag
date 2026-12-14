@@ -92,9 +92,11 @@
 
     // The Remote Config in the object an answer or a Saved Copy holds, with each setting under the
     // name its Option has. A field that is missing or of the wrong type is left out, without
-    // discarding the rest; fields the Tag does not know are not read.
+    // discarding the rest; fields the Tag does not know are not read. A version that is not a
+    // whole number from 0 up, as the contract has it, is read as 0.
     function readRemoteConfig(received) {
-      const remoteConfig = { version: Number.isInteger(received.version) ? received.version : 0 };
+      const version = received.version;
+      const remoteConfig = { version: Number.isSafeInteger(version) && version >= 0 ? version : 0 };
       Object.keys(SETTINGS).forEach((setting) => {
         const value = settingFrom(setting, received[SETTINGS[setting].remoteField]);
         if (value !== undefined) remoteConfig[setting] = value;
@@ -3393,9 +3395,9 @@
         return `${eventType}_${finalHash}`;
       }
 
-      // Async method to send latency data to prediction-latency endpoint. `usedSettings` is what
+      // Async method to send latency data to prediction-latency endpoint. `usedByCall` is what
       // the call used, taken when it started: its predict timeout and the Remote Config version.
-      async sendLatencyData(modelId, sessionId, totalExecutionTimeMs, usedSettings) {
+      async sendLatencyData(modelId, sessionId, totalExecutionTimeMs, usedByCall) {
         try {
           const latencyEndpoint = `${DOLPHIN_URL}/api/prediction-latency`;
           
@@ -3406,8 +3408,8 @@
             total_execution_time_ms: totalExecutionTimeMs,
             // Text holding a whole number, as the SDKs send them
             latency_data: {
-              predict_timeout_ms: String(usedSettings.predictTimeout),
-              remote_config_version: String(usedSettings.remoteConfigVersion)
+              predict_timeout_ms: String(usedByCall.predictTimeout),
+              remote_config_version: String(usedByCall.remoteConfigVersion)
             }
           };
 
@@ -3437,7 +3439,14 @@
         // during the call applies to the next one
         const predictTimeout = this.settingInEffect("predictTimeout");
         const trackLatency = this.settingInEffect("calculateLatency");
-        const usedSettings = { predictTimeout, remoteConfigVersion: this.remoteConfig.version };
+        const usedByCall = { predictTimeout, remoteConfigVersion: this.remoteConfig.version };
+        // Sends the latency report of this call if latency tracking is on, without delaying its result
+        const reportLatency = (totalExecutionTimeMs) => {
+          if (!trackLatency) return;
+          setTimeout(() => {
+            this.sendLatencyData(modelId.trim(), sessionId.trim(), totalExecutionTimeMs, usedByCall);
+          }, 0);
+        };
         
         try {
           // Validate inputs
@@ -3553,13 +3562,7 @@
           // Calculate total execution time
           const totalExecutionTimeMs = Math.round(performance.now() - startTime);
           
-          // Send latency data asynchronously if enabled (non-blocking)
-          if (trackLatency) {
-            // Use setTimeout to ensure this doesn't block the response
-            setTimeout(() => {
-              this.sendLatencyData(modelId.trim(), sessionId.trim(), totalExecutionTimeMs, usedSettings);
-            }, 0);
-          }
+          reportLatency(totalExecutionTimeMs);
           
           return {
             success: true,
@@ -3574,12 +3577,7 @@
           
           // Handle different types of errors
           if (error.name === 'AbortError') {
-            // Send latency data for timeout errors if enabled (non-blocking)
-            if (trackLatency) {
-              setTimeout(() => {
-                this.sendLatencyData(modelId.trim(), sessionId.trim(), totalExecutionTimeMs, usedSettings);
-              }, 0);
-            }
+            reportLatency(totalExecutionTimeMs);
             
             return {
               success: false,
