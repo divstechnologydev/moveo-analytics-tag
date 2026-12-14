@@ -27,4 +27,12 @@ const predictionOf = (page) => page.evaluate(() => window.prediction);
 /** What `predict` returns when it gave up after `ms` milliseconds. */
 const timedOutAfter = (ms) => ({ success: false, status: "timeout", message: `Request timed out after ${ms} milliseconds` });
 
-module.exports = { clickButton, clicksIn, hasClicks, sent, startPredict, predictionOf, timedOutAfter };
+/** The predict timeout in effect, read the only way a page can: from the result of a predict that is never answered. */
+async function predictTimeoutOf(page, server) {
+  server.respond("predict", { hold: true });
+  const result = await page.evaluate(() => MoveoOne.predict("model-1"));
+  if (result.status !== "timeout") throw new Error(`predict ended with status "${result.status}", not with a timeout`);
+  return Number(/after (\d+) milliseconds/.exec(result.message)[1]);
+}
+
+module.exports = { clickButton, clicksIn, hasClicks, sent, startPredict, predictionOf, timedOutAfter, predictTimeoutOf };

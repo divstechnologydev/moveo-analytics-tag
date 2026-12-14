@@ -1,7 +1,8 @@
 // Remote Config: the request `MoveoOne.init` starts for it, when that request is made, and
 // that tracking and `predict` go on without it.
 const { test, expect, TOKEN } = require("./support/fixtures");
-const { clickButton, hasClicks } = require("./support/end-user");
+const { clickButton, hasClicks, predictTimeoutOf } = require("./support/end-user");
+const { forgetSavedCopyOnceWritten } = require("./support/remote-config");
 const { buildTag } = require("./support/build-tag");
 const path = require("node:path");
 
@@ -59,6 +60,7 @@ test.describe("the request", () => {
     expect(new URL(first.url).origin).toBe(server.siteOrigin);
     expect(first.headers.cookie).toBeUndefined();
 
+    await forgetSavedCopyOnceWritten(page);
     await page.reload();
     await expect.poll(() => remoteConfigRequests().length).toBe(2);
     expect(remoteConfigRequests()[1].headers.cookie).toBeUndefined();
@@ -93,7 +95,8 @@ test.describe("the request", () => {
       await askCacheFirst(first.url);
       expect(asked()).toBe(2);
 
-      // Not answered from it: the Tag of the next Launch asks the server although an answer is kept
+      // Not answered from it: the Tag of the next Launch, with no Saved Copy, asks the server although an answer is kept
+      await forgetSavedCopyOnceWritten(page);
       await page.reload();
       await expect.poll(asked).toBe(3);
       expect(server.requestsTo("ip")).toEqual([]);
@@ -171,15 +174,22 @@ test.describe("when it is fetched", () => {
     expect(server.requestsTo("remoteConfig").map((request) => request.authorization)).toEqual([TOKEN]);
   });
 
-  test("a reload, a move to another page of the website and a new tab each make one request", async ({ page, context, server }) => {
+  // Each of these starts a Launch. Whether a Launch with a Saved Copy fetches is in saved-copy.spec.js.
+  test("a reload, a move to another page of the website and a new tab each make one request when there is no Saved Copy", async ({
+    page,
+    context,
+    server,
+  }) => {
     const requests = () => server.requestsTo("remoteConfig").length;
 
     await page.goto(`${server.siteOrigin}/site/index.html`);
     await expect.poll(requests).toBe(1);
 
+    await forgetSavedCopyOnceWritten(page);
     await page.reload();
     await expect.poll(requests).toBe(2);
 
+    await forgetSavedCopyOnceWritten(page);
     await page.click("#nav-about");
     await expect(page).toHaveTitle("About Orchard Supplies");
     await expect.poll(requests).toBe(3);
@@ -242,14 +252,6 @@ test.describe("failure and retry", () => {
 
   const RECEIVED = { version: 2, predict_timeout_ms: 900 };
   const LONGER_THAN_THE_RETRY_DELAY = 6500;
-
-  /** The predict timeout in effect, read the only way a page can: from the result of a predict that is never answered. */
-  async function predictTimeoutOf(page, server) {
-    server.respond("predict", { hold: true });
-    const result = await page.evaluate(() => MoveoOne.predict("model-1"));
-    expect(result.status).toBe("timeout");
-    return Number(/after (\d+) milliseconds/.exec(result.message)[1]);
-  }
 
   /** Opens the quiet page, where the Integrator set a predict timeout of 300 ms, with the Remote Config route answering `responses`. */
   async function openAnswering(page, server, responses) {

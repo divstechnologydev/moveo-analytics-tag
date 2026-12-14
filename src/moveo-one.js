@@ -79,24 +79,70 @@
     // The Remote Config in use before one is received in this Launch: version 0 with nothing set
     const NO_REMOTE_CONFIG = { version: 0 };
 
-    // The Remote Config in the body of an answer, with each setting under the name its Option has.
-    // A field that is missing or of the wrong type is left out, without discarding the rest;
-    // fields the Tag does not know are not read. Undefined when the body is not a JSON object.
-    function readRemoteConfig(body) {
-      let received;
+    // What a text holds if it is the JSON of an object, otherwise undefined
+    function jsonObjectIn(text) {
+      let parsed;
       try {
-        received = JSON.parse(body);
+        parsed = JSON.parse(text);
       } catch (error) {
         return undefined;
       }
-      if (received === null || typeof received !== "object" || Array.isArray(received)) return undefined;
+      return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : undefined;
+    }
 
+    // The Remote Config in the object an answer or a Saved Copy holds, with each setting under the
+    // name its Option has. A field that is missing or of the wrong type is left out, without
+    // discarding the rest; fields the Tag does not know are not read.
+    function readRemoteConfig(received) {
       const remoteConfig = { version: Number.isInteger(received.version) ? received.version : 0 };
       Object.keys(SETTINGS).forEach((setting) => {
         const value = settingFrom(setting, received[SETTINGS[setting].remoteField]);
         if (value !== undefined) remoteConfig[setting] = value;
       });
       return remoteConfig;
+    }
+
+    // The Saved Copy: the last Remote Config this tab received, kept in its sessionStorage so that
+    // a later Launch in the tab can use it without asking again, for 5 minutes. The key and the
+    // 5 minutes are fixed here; no Option and nothing received changes them.
+    const SAVED_COPY_KEY = "moveo-remote-config";
+    const SAVED_COPY_YOUNG_FOR_MS = 5 * 60 * 1000;
+
+    // The Saved Copy of the Token with this fingerprint: its Remote Config, read with the same
+    // checks as a received one because the entry is not trusted, and its age in milliseconds,
+    // which is negative when its time is in the future. Undefined when there is none: no entry,
+    // one that is not of the expected shape, one for another Token, or no sessionStorage to read.
+    function readSavedCopy(tokenFingerprint) {
+      let text;
+      try {
+        text = window.sessionStorage.getItem(SAVED_COPY_KEY);
+      } catch (error) {
+        return undefined;
+      }
+      const entry = jsonObjectIn(text);
+      if (entry === undefined || entry.token_fingerprint !== tokenFingerprint || !Number.isFinite(entry.fetched_at)) {
+        return undefined;
+      }
+      return { remoteConfig: readRemoteConfig(entry), ageMs: Date.now() - entry.fetched_at };
+    }
+
+    // Keeps `remoteConfig`, received now, as the Saved Copy of the Token with this fingerprint:
+    // one entry with the version and the settings under their Remote Config field names, the
+    // time and the fingerprint. Where sessionStorage is missing or refuses, nothing is kept and
+    // nothing is thrown: returns what went wrong as text for the log, otherwise nothing.
+    function writeSavedCopy(remoteConfig, tokenFingerprint) {
+      const entry = { version: remoteConfig.version };
+      Object.keys(SETTINGS).forEach((setting) => {
+        if (remoteConfig[setting] !== undefined) entry[SETTINGS[setting].remoteField] = remoteConfig[setting];
+      });
+      entry.fetched_at = Date.now();
+      entry.token_fingerprint = tokenFingerprint;
+      try {
+        window.sessionStorage.setItem(SAVED_COPY_KEY, JSON.stringify(entry));
+        return undefined;
+      } catch (error) {
+        return failureText(error);
+      }
     }
 
     // Optional DOM hooks; when absent site-wide, lookups return null / fallbacks and
@@ -129,8 +175,10 @@
         // A line for each value that was clamped or ignored, logged with the values in effect
         this.optionNotes = [];
         this.options = readOptions(options, (line) => this.optionNotes.push(line));
+        // The Saved Copy this Launch began with, if any. Read here and at no other moment.
+        this.savedCopy = readSavedCopy(this.tokenFingerprint());
         // The Remote Config in use. It is replaced as a whole, never changed field by field.
-        this.remoteConfig = NO_REMOTE_CONFIG;
+        this.remoteConfig = this.savedCopy ? this.savedCopy.remoteConfig : NO_REMOTE_CONFIG;
         this.context = "WEB_STATIC";
         this.type = "STATIC_WEBSITE";
         this.storageSource = "local";
@@ -241,10 +289,21 @@
         );
       }
 
-      // Ask for the Remote Config in the background. Called once, by MoveoOne.init: this is the only
-      // moment a Launch decides to fetch. Nothing waits for the answer and nothing here throws.
-      // A failure that may pass is followed by one more attempt, and that one by none.
+      // Ask for the Remote Config in the background, unless a young Saved Copy is in use. Called
+      // once, by MoveoOne.init: this is the only moment a Launch decides to fetch. Nothing waits
+      // for the answer and nothing here throws. A failure that may pass is followed by one more
+      // attempt, and that one by none.
       startRemoteConfig() {
+        const saved = this.savedCopy;
+        if (saved) {
+          // A time in the future tells nothing of the age, so such a copy is not young
+          const young = saved.ageMs >= 0 && saved.ageMs < SAVED_COPY_YOUNG_FOR_MS;
+          const age = saved.ageMs < 0 ? "its time is in the future" : `${Math.floor(saved.ageMs / 1000)}s old`;
+          this.log(`Saved Copy of the Remote Config in use, ${age}: ${young ? "no request in this Launch" : "fetching a new one"}.`);
+          if (young) return;
+        } else {
+          this.log("No Saved Copy of the Remote Config: fetching it.");
+        }
         const address = remoteConfigAddress();
         if (address === undefined) {
           this.log("Remote Config not fetched: the built-in event address cannot be read as an address.");
@@ -296,12 +355,21 @@
         } finally {
           clearTimeout(timeLimit);
         }
-        const remoteConfig = readRemoteConfig(body);
-        if (remoteConfig === undefined) return { reason: "the response is not a JSON object", mayPass: false };
+        const received = jsonObjectIn(body);
+        if (received === undefined) return { reason: "the response is not a JSON object", mayPass: false };
+        const remoteConfig = readRemoteConfig(received);
         this.remoteConfig = remoteConfig;
+        const notSaved = writeSavedCopy(remoteConfig, this.tokenFingerprint());
         this.log(`Remote Config version ${remoteConfig.version} received.`);
+        if (notSaved) this.log(`Saved Copy not written: ${notSaved}`);
         this.logSettings();
         return undefined;
+      }
+
+      // What the Saved Copy carries in place of the Token, to tell one Token's copy from another's.
+      // It protects nothing: the Token is readable in the page's source.
+      tokenFingerprint() {
+        return this.hashString(String(this.token));
       }
 
       // Whether the buffer holds the max buffer size in effect at this moment, or more
@@ -3607,8 +3675,8 @@
         // Store instance globally for access
         window.MoveoOne.instance = instance;
 
-        instance.logSettings();
         instance.startRemoteConfig();
+        instance.logSettings();
   
         return instance;
       },
