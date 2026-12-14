@@ -3,10 +3,17 @@
 const { test, expect, TOKEN } = require("./support/fixtures");
 const { clickButton, hasClicks, predictTimeoutOf, timedOutAfter } = require("./support/end-user");
 
-const { SAVED_COPY_KEY: KEY, openAndFetch, reloadAndFetch, releaseRemoteConfig } = require("./support/remote-config");
-
-/** The text under the Saved Copy's key in the tab's sessionStorage, or null. */
-const entryText = (page) => page.evaluate((key) => sessionStorage.getItem(key), KEY);
+const {
+  SAVED_COPY_KEY: KEY,
+  openAndFetch,
+  reloadAndFetch,
+  releaseRemoteConfig,
+  asked,
+  entryText,
+  pagesPredictAtOnce,
+  firstPredictionOf,
+  UNUSABLE_SESSION_STORAGE,
+} = require("./support/remote-config");
 
 const entryOf = async (page) => JSON.parse(await entryText(page));
 
@@ -18,24 +25,6 @@ const changeEntry = (page, fields) =>
   page.evaluate(([key, fields]) => sessionStorage.setItem(key, JSON.stringify({ ...JSON.parse(sessionStorage.getItem(key)), ...fields })), [KEY, fields]);
 
 const MINUTE = 60 * 1000;
-
-/**
- * Pages call `MoveoOne.init` and then, before anything else can happen, `MoveoOne.predict`: its
- * result, in `window.firstPrediction`, shows the predict timeout in effect when init returned.
- * No prediction is answered.
- */
-function pagesPredictAtOnce(server, initArguments = `"${TOKEN}"`) {
-  server.respond("predict", { hold: true });
-  server.pagesRun(
-    `window.moveo = MoveoOne.init(${initArguments}); MoveoOne.predict("model-1").then((result) => (window.firstPrediction = result));`
-  );
-}
-
-/** Resolves with the result of the predict the page made right after init. */
-async function firstPredictionOf(page) {
-  await page.waitForFunction(() => window.firstPrediction !== undefined);
-  return page.evaluate(() => window.firstPrediction);
-}
 
 const SAVED = { version: 3, predict_timeout_ms: 900 };
 const NEWER = { version: 4, predict_timeout_ms: 400 };
@@ -49,8 +38,6 @@ async function firstLaunch(page, server, next = { body: NEWER }) {
   await openAndFetch(page, server);
   server.respond("remoteConfig", next);
 }
-
-const asked = (server) => server.requestsTo("remoteConfig").length;
 
 test.describe("writing", () => {
   test("after a fetch, one sessionStorage entry holds the settings received, the version, the time and a fingerprint of the Token", async ({
@@ -272,7 +259,7 @@ test.describe("an entry that is not this Token's Saved Copy", () => {
     await firstLaunch(page, server, { hold: true });
     const forFirstToken = await entryOf(page);
 
-    pagesPredictAtOnce(server, '"another-token"');
+    pagesPredictAtOnce(server, 'MoveoOne.init("another-token")');
     await page.reload();
 
     expect(await firstPredictionOf(page)).toEqual(timedOutAfter(500));
@@ -432,38 +419,7 @@ test.describe("the key and the 5 minutes", () => {
 });
 
 test.describe("sessionStorage that cannot be used", () => {
-  // What the page finds in place of the tab's sessionStorage
-  for (const [name, replace] of [
-    ["is missing", () => Object.defineProperty(window, "sessionStorage", { value: undefined, configurable: true })],
-    [
-      "throws when touched",
-      () =>
-        Object.defineProperty(window, "sessionStorage", {
-          get() {
-            throw new DOMException("The operation is insecure.", "SecurityError");
-          },
-          configurable: true,
-        }),
-    ],
-    [
-      "throws on reading and on writing",
-      () => {
-        const refuse = () => {
-          throw new DOMException("Access is denied for this document.", "SecurityError");
-        };
-        Object.defineProperty(window, "sessionStorage", { value: { getItem: refuse, setItem: refuse, removeItem: refuse }, configurable: true });
-      },
-    ],
-    [
-      "is full, and throws on writing",
-      () => {
-        const full = () => {
-          throw new DOMException("Setting the value exceeded the quota.", "QuotaExceededError");
-        };
-        Object.defineProperty(window, "sessionStorage", { value: { getItem: () => null, setItem: full, removeItem() {} }, configurable: true });
-      },
-    ],
-  ]) {
+  for (const [name, replace] of UNUSABLE_SESSION_STORAGE) {
     test(`when sessionStorage ${name}, the Tag fetches in each Launch, obeys the answer and throws nothing`, async ({ page, server, pageOutput }) => {
       await page.addInitScript(replace);
       server.respond("remoteConfig", { body: SAVED });

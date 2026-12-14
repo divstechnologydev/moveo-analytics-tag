@@ -2,32 +2,18 @@
 // no request, no Saved Copy, and only Options and built-in defaults in effect.
 const { test, expect, TOKEN } = require("./support/fixtures");
 const { clickButton, hasClicks, timedOutAfter, predictTimeoutOf } = require("./support/end-user");
-const { SAVED_COPY_KEY: KEY, openAndFetch } = require("./support/remote-config");
-
-const asked = (server) => server.requestsTo("remoteConfig").length;
+const {
+  SAVED_COPY_KEY: KEY,
+  openAndFetch,
+  initWith,
+  asked,
+  entryText,
+  pagesPredictAtOnce,
+  firstPredictionOf,
+  UNUSABLE_SESSION_STORAGE,
+} = require("./support/remote-config");
 
 const OFF = { remoteConfigEnabled: false };
-
-/** The text under the Saved Copy's key in the tab's sessionStorage, or null. */
-const entryText = (page) => page.evaluate((key) => sessionStorage.getItem(key), KEY);
-
-/**
- * Pages call `MoveoOne.init(TOKEN, options)` and then, before anything else can happen,
- * `MoveoOne.predict`: its result, in `window.firstPrediction`, shows the predict timeout in effect
- * when init returned. No prediction is answered.
- */
-function pagesPredictAtOnce(server, options) {
-  server.respond("predict", { hold: true });
-  server.pagesRun(
-    `window.moveo = MoveoOne.init("${TOKEN}", ${JSON.stringify(options)}); MoveoOne.predict("model-1").then((result) => (window.firstPrediction = result));`
-  );
-}
-
-/** Resolves with the result of the predict the page made right after init. */
-async function firstPredictionOf(page) {
-  await page.waitForFunction(() => window.firstPrediction !== undefined);
-  return page.evaluate(() => window.firstPrediction);
-}
 
 /** A first Launch in the tab, with Remote Config on, that leaves a young Saved Copy of `remoteConfig`. */
 async function launchLeavingSavedCopy(page, server, remoteConfig) {
@@ -55,7 +41,7 @@ test.describe("the Saved Copy", () => {
   test("a young Saved Copy left by an earlier page is not used, and it is removed", async ({ page, server, pageOutput }) => {
     await launchLeavingSavedCopy(page, server, { version: 3, predict_timeout_ms: 900 });
 
-    pagesPredictAtOnce(server, OFF);
+    pagesPredictAtOnce(server, `MoveoOne.init(${initWith(JSON.stringify(OFF))})`);
     await page.reload();
 
     expect(await firstPredictionOf(page)).toEqual(timedOutAfter(500));
@@ -99,29 +85,7 @@ test.describe("the Saved Copy", () => {
     expect(await page.evaluate(() => Object.keys({ ...sessionStorage }))).toEqual([]);
   });
 
-  // What the page finds in place of the tab's sessionStorage
-  for (const [name, replace] of [
-    ["is missing", () => Object.defineProperty(window, "sessionStorage", { value: undefined, configurable: true })],
-    [
-      "throws when touched",
-      () =>
-        Object.defineProperty(window, "sessionStorage", {
-          get() {
-            throw new DOMException("The operation is insecure.", "SecurityError");
-          },
-          configurable: true,
-        }),
-    ],
-    [
-      "throws on removing",
-      () => {
-        const refuse = () => {
-          throw new DOMException("Access is denied for this document.", "SecurityError");
-        };
-        Object.defineProperty(window, "sessionStorage", { value: { getItem: refuse, setItem: refuse, removeItem: refuse }, configurable: true });
-      },
-    ],
-  ]) {
+  for (const [name, replace] of UNUSABLE_SESSION_STORAGE) {
     test(`when sessionStorage ${name}, nothing reaches the page`, async ({ page, server, pageOutput }) => {
       await page.addInitScript(replace);
       server.pagesInit(TOKEN, OFF);
@@ -181,7 +145,10 @@ test.describe("the settings in effect", () => {
     expect(pageOutput.lines.slice(from)).toEqual([]);
   });
 
-  test("with the built-in defaults, the max buffer size is 100, though the Saved Copy said 20", async ({ page, server }) => {
+  test("the max buffer size and the flush interval are the built-in 100 events and 5 seconds, though the Saved Copy said 20 and 1 second", async ({
+    page,
+    server,
+  }) => {
     await launchLeavingSavedCopy(page, server, REMOTE);
     await server.waitForEvent((event) => event.type === "start_session");
     const sentBefore = server.requestsTo("events").length;
@@ -190,9 +157,9 @@ test.describe("the settings in effect", () => {
     await page.reload();
     await server.waitForRequest("events", (request) => server.requestsTo("events").indexOf(request) >= sentBefore);
     await clickButton(page, 20);
-    await page.waitForTimeout(700);
+    await page.waitForTimeout(1500);
 
-    // 20 buffered clicks force no flush, and the 5-second flush has not come yet
+    // 20 buffered clicks force no flush, and 1.5 seconds on, the 5-second flush has not come yet
     expect(server.requestsTo("events").filter(hasClicks)).toEqual([]);
   });
 });
@@ -234,22 +201,44 @@ test.describe("latency reports", () => {
       expect(server.requestsTo("latency")[0].json.latency_data).toEqual({ predict_timeout_ms: timeout, remote_config_version: "0" });
     });
   }
+
+  // [the Options besides remoteConfigEnabled; latency tracking in the Saved Copy; whether a report is sent]
+  for (const [options, remote, sent] of [
+    [{ calculateLatency: false }, true, false], // Option
+    [{}, false, true], // default
+  ]) {
+    test(`with ${JSON.stringify(options)}, ${sent ? "one is" : "none is"} sent, though the Saved Copy turned latency tracking ${remote ? "on" : "off"}`, async ({
+      page,
+      server,
+    }) => {
+      await launchLeavingSavedCopy(page, server, { version: 7, latency_tracking_enabled: remote });
+      const before = server.requestsTo("latency").length;
+
+      server.pagesInit(TOKEN, { ...OFF, ...options });
+      await page.reload();
+      await page.evaluate(() => MoveoOne.predict("model-1"));
+      await page.waitForTimeout(1000);
+
+      expect(server.requestsTo("latency").length - before).toBe(sent ? 1 : 0);
+    });
+  }
 });
 
 test.describe("what turns it off", () => {
-  // Only the boolean false. [the init arguments, as source text]
-  for (const initArguments of [
-    `"${TOKEN}"`,
-    `"${TOKEN}", {}`,
-    `"${TOKEN}", { remoteConfigEnabled: true }`,
-    `"${TOKEN}", { remoteConfigEnabled: undefined }`,
-    `"${TOKEN}", { remoteConfigEnabled: "false" }`,
-    `"${TOKEN}", { remoteConfigEnabled: 0 }`,
-    `"${TOKEN}", { remoteConfigEnabled: null }`,
-    `"${TOKEN}", { remoteConfigEnabled: "off" }`,
+  // Only the boolean false. [the second argument of init, as source text; none when null]
+  for (const options of [
+    null,
+    "{}",
+    "{ remoteConfigEnabled: true }",
+    "{ remoteConfigEnabled: undefined }",
+    '{ remoteConfigEnabled: "false" }',
+    "{ remoteConfigEnabled: 0 }",
+    "{ remoteConfigEnabled: null }",
+    '{ remoteConfigEnabled: "off" }',
     // Every option that exists today
-    `"${TOKEN}", { type: "WEB_APP", exclude_detailed_tracking: true, storageSource: "session", userDataKeys: ["user"], appVersion: "2.4.0", calculateLatency: false }`,
+    '{ type: "WEB_APP", exclude_detailed_tracking: true, storageSource: "session", userDataKeys: ["user"], appVersion: "2.4.0", calculateLatency: false }',
   ]) {
+    const initArguments = initWith(options);
     test(`MoveoOne.init(${initArguments}) leaves Remote Config on: it is fetched and obeyed`, async ({ page, server, pageOutput }) => {
       server.respond("remoteConfig", { body: { version: 3, predict_timeout_ms: 900 } });
       server.pagesRun(`window.moveo = MoveoOne.init(${initArguments});`);
@@ -289,13 +278,31 @@ test("the key causes no \"invalid meta field\" warning, with any value; a key th
   expect(pageOutput.errors).toEqual([]);
 });
 
-test("a site with Remote Config off on one page and on on another behaves correctly on each", async ({ page, server, pageOutput }) => {
-  server.respond("predict", { hold: true });
-  // The About page turns Remote Config off; the Home page leaves it on. Each predicts at once, as pagesPredictAtOnce has it.
-  server.pagesRun(
-    `window.moveo = MoveoOne.init("${TOKEN}", location.pathname.endsWith("/about.html") ? { remoteConfigEnabled: false } : {});` +
-      ` MoveoOne.predict("model-1").then((result) => (window.firstPrediction = result));`
-  );
+test("a second MoveoOne.init cannot turn it off or on: the first one decides for the page", async ({ page, server }) => {
+  server.respond("remoteConfig", { body: { version: 3, predict_timeout_ms: 900 } });
+  server.pagesRun(`window.moveo = MoveoOne.init(${initWith()}); MoveoOne.init(${initWith(JSON.stringify(OFF))});`);
+  await openAndFetch(page, server);
+
+  expect(await predictTimeoutOf(page, server)).toBe(900);
+  expect(await entryText(page)).not.toBeNull();
+
+  server.pagesRun(`window.moveo = MoveoOne.init(${initWith(JSON.stringify(OFF))}); MoveoOne.init(${initWith()});`);
+  await page.reload();
+  await server.waitForEvent((event) => event.type === "start_session" || event.type === "track");
+  await page.waitForTimeout(500);
+
+  expect(await entryText(page)).toBeNull();
+  expect(await predictTimeoutOf(page, server)).toBe(500);
+  expect(asked(server)).toBe(1);
+});
+
+test("on a site with it off on one page only, that page neither uses nor keeps the Saved Copy, and the next page with it on fetches again", async ({
+  page,
+  server,
+  pageOutput,
+}) => {
+  // The About page turns Remote Config off; the Home page leaves it on
+  pagesPredictAtOnce(server, `MoveoOne.init(${initWith('location.pathname.endsWith("/about.html") ? { remoteConfigEnabled: false } : {}')})`);
   server.respond("remoteConfig", { body: { version: 3, predict_timeout_ms: 900 } });
 
   await openAndFetch(page, server, "/site/index.html");

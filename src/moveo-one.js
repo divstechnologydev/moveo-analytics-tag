@@ -32,17 +32,28 @@
       return Math.min(max, Math.max(min, value));
     }
 
+    // The Option that turns Remote Config off. It is not one of the settings: nothing received
+    // can change it, and only the boolean false has an effect.
+    const REMOTE_CONFIG_SWITCH = "remoteConfigEnabled";
+
+    // Every key of the object given to MoveoOne.init that is an Option
+    const OPTION_KEYS = [...Object.keys(SETTINGS), REMOTE_CONFIG_SWITCH];
+
     // The Options among the keys of the object given to MoveoOne.init. A key that is not given,
     // or whose value is not usable, is left out, so "not set" differs from "set to the default".
     // `note` receives a line for the log for each value that is not used as given.
     function readOptions(given, note) {
       const options = {};
+      const ignored = (key, expected) => note(`Option ${key} ignored: not ${expected}`);
+      const switchGiven = given[REMOTE_CONFIG_SWITCH];
+      if (typeof switchGiven === "boolean") options[REMOTE_CONFIG_SWITCH] = switchGiven;
+      else if (switchGiven !== undefined) ignored(REMOTE_CONFIG_SWITCH, "true or false");
       Object.keys(SETTINGS).forEach((setting) => {
         const requested = given[setting];
         if (requested === undefined) return;
         const value = settingFrom(setting, requested);
         if (value === undefined) {
-          note(`Option ${setting} ignored: not ${isOnOff(setting) ? "true or false" : "a whole number"}`);
+          ignored(setting, isOnOff(setting) ? "true or false" : "a whole number");
           return;
         }
         if (value !== requested) {
@@ -190,14 +201,9 @@
         // A line for each value that was clamped or ignored, logged with the values in effect
         this.optionNotes = [];
         this.options = readOptions(options, (line) => this.optionNotes.push(line));
-        // Whether Remote Config is on: only the boolean false turns it off. Fixed for the page.
-        this.remoteConfigEnabled = options.remoteConfigEnabled !== false;
-        if (options.remoteConfigEnabled !== undefined && typeof options.remoteConfigEnabled !== "boolean") {
-          this.optionNotes.push("Option remoteConfigEnabled ignored: not true or false");
-        }
         // The Saved Copy this Launch began with, if any. Read here and at no other moment. With
         // Remote Config off it is not read, and one an earlier page left is removed.
-        if (this.remoteConfigEnabled) {
+        if (this.remoteConfigIsOn()) {
           this.savedCopy = readSavedCopy(this.tokenFingerprint());
         } else {
           removeSavedCopy();
@@ -279,6 +285,12 @@
         return this.settingAndSource(setting).value;
       }
 
+      // Whether Remote Config is on: unless the Integrator set the Option to false. Fixed for the
+      // page, since the Options are read once, when the instance is made.
+      remoteConfigIsOn() {
+        return this.options[REMOTE_CONFIG_SWITCH] !== false;
+      }
+
       // The Tag's log: one line of text in the console, printed only if logging is in effect at
       // this moment. Everything the Tag prints under the logging setting goes through here.
       // Callers give a message only: never an event, what an End User typed or clicked, or an
@@ -319,7 +331,7 @@
       // for the answer and nothing here throws. A failure that may pass is followed by one more
       // attempt, and that one by none.
       startRemoteConfig() {
-        if (!this.remoteConfigEnabled) {
+        if (!this.remoteConfigIsOn()) {
           this.log("Remote Config is off (remoteConfigEnabled: false): it is not fetched and no Saved Copy is kept.");
           return;
         }
@@ -3678,13 +3690,13 @@
         }
   
         // Define allowed meta fields (libVersion is automatically included and protected)
-        const allowedMetaFields = ["appVersion", ...Object.keys(SETTINGS), "remoteConfigEnabled"];
+        const allowedMetaFields = ["appVersion", ...OPTION_KEYS];
   
         // Validate and set only allowed meta values
         Object.keys(options).forEach((key) => {
           if (key === "type" || key === "storageSource" || key === "userDataKeys" || key === "exclude_detailed_tracking") return; // Already applied above
           if (allowedMetaFields.includes(key)) {
-            // The settings were read when the instance was made
+            // The Options were read when the instance was made
             if (key === "appVersion" && typeof options[key] === "string") {
               instance.meta.appVersion = options[key];
             }
