@@ -9,6 +9,34 @@
 
     const REDACTED_VALUE = "[REDACTED]";
 
+    // The settings that are whole numbers: the key of each in the object given to MoveoOne.init,
+    // its allowed range and the built-in default used when it is not set. This is the only place
+    // the ranges are written; they must agree with the ranges of the other Moveo One clients.
+    const NUMERIC_SETTINGS = {
+      predictTimeout: { min: 100, max: 5000, builtIn: 500 }, // milliseconds
+      maxBufferSize: { min: 10, max: 5000, builtIn: 100 }, // events
+      flushInterval: { min: 1000, max: 300000, builtIn: 5000 }, // milliseconds
+    };
+
+    // A value given for a numeric setting, clamped to the setting's range.
+    // Anything that is not a whole number is not a value: undefined is returned.
+    function numericSettingFrom(setting, value) {
+      if (!Number.isInteger(value)) return undefined;
+      const { min, max } = NUMERIC_SETTINGS[setting];
+      return Math.min(max, Math.max(min, value));
+    }
+
+    // The Options among the keys of the object given to MoveoOne.init. A key that is not given,
+    // or whose value is not usable, is left out, so "not set" differs from "set to the default".
+    function readOptions(given) {
+      const options = {};
+      Object.keys(NUMERIC_SETTINGS).forEach((setting) => {
+        const value = numericSettingFrom(setting, given[setting]);
+        if (value !== undefined) options[setting] = value;
+      });
+      return options;
+    }
+
     // Optional DOM hooks; when absent site-wide, lookups return null / fallbacks and
     // sg, eID, eT, eV, and impression eligibility match pre–Moveo-attribute behavior.
     const DATA_MOVEO_ELEMENT_ID = "data-moveo-element-id";
@@ -32,11 +60,11 @@
      * Core MoveoOne Web Tracker
      */
     class MoveoOneWeb {
-      constructor(token) {
+      constructor(token, options = {}) {
         this.token = token;
         this.buffer = [];
-        this.flushInterval = 5000;
-        this.maxThreshold = 100;
+        // What decides the settings, apart from the built-in defaults
+        this.config = { options: readOptions(options) };
         this.context = "WEB_STATIC";
         this.type = "STATIC_WEBSITE";
         this.storageSource = "local";
@@ -89,10 +117,24 @@
         this._userDataSyncTimer = null;
         this._userDataSyncAttempts = 0;
   
-        // Start flush interval
-        setInterval(() => this.flush(), this.flushInterval);
+        this.scheduleFlush();
+      }
+
+      // Flush the buffer after the flush interval in effect now, and again after each flush.
+      // One firing is scheduled at a time, so a new flush interval applies from the next scheduling.
+      scheduleFlush() {
+        setTimeout(() => {
+          this.scheduleFlush();
+          this.flush();
+        }, this.settingInEffect("flushInterval"));
       }
   
+      // The value of a setting in effect at this moment: the Option if set, otherwise the built-in default
+      settingInEffect(setting) {
+        const option = this.config.options[setting];
+        return option !== undefined ? option : NUMERIC_SETTINGS[setting].builtIn;
+      }
+
       // Helper method to get reliable path
       getCurrentPath() {
         const pathname = window.location.pathname;
@@ -655,7 +697,7 @@
   
       // Helper method
       flushOrRecord(force = false) {
-        if (force || this.buffer.length >= this.maxThreshold) {
+        if (force || this.buffer.length >= this.settingInEffect("maxBufferSize")) {
           this.flush();
         }
       }
@@ -682,7 +724,7 @@
   
         this.buffer.push(event);
   
-        if (this.buffer.length >= this.maxThreshold) {
+        if (this.buffer.length >= this.settingInEffect("maxBufferSize")) {
           if (this.started) {
             this.flush();
           } else {
@@ -880,7 +922,7 @@
           this.processPendingImmediateEvents(); // ✅ Process any pending immediate events
   
           // Force flush any oversized buffer that was waiting
-          if (this.buffer.length >= this.maxThreshold) {
+          if (this.buffer.length >= this.settingInEffect("maxBufferSize")) {
             this.flush();
           }
 
@@ -904,7 +946,7 @@
           this.processPendingImmediateEvents(); // ✅ Process any pending immediate events
   
           // Force flush any oversized buffer that was waiting
-          if (this.buffer.length >= this.maxThreshold) {
+          if (this.buffer.length >= this.settingInEffect("maxBufferSize")) {
             this.flush();
           }
   
@@ -1022,7 +1064,7 @@
         this.processPendingImmediateEvents(); // ✅ Process any pending immediate events
   
         // Force flush any oversized buffer that was waiting
-        if (this.buffer.length >= this.maxThreshold) {
+        if (this.buffer.length >= this.settingInEffect("maxBufferSize")) {
           this.flush();
         }
   
@@ -3242,6 +3284,7 @@
       async internalPredict(modelId, sessionId) {
         // Start timing for latency tracking
         const startTime = performance.now();
+        const predictTimeout = this.settingInEffect("predictTimeout");
         
         try {
           // Validate inputs
@@ -3264,7 +3307,7 @@
 
           // Make the HTTP request with timeout and error handling
           const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 500); // 500 millisecond timeout
+          const timeoutId = setTimeout(() => controller.abort(), predictTimeout);
 
           const response = await fetch(endpoint, {
             method: 'POST',
@@ -3388,7 +3431,7 @@
             return {
               success: false,
               status: 'timeout',
-              message: 'Request timed out after 500 milliseconds'
+              message: `Request timed out after ${predictTimeout} milliseconds`
             };
           }
 
@@ -3425,7 +3468,7 @@
           return window.MoveoOne.instance;
         }
         
-        const instance = new MoveoOneWeb(token);
+        const instance = new MoveoOneWeb(token, options);
 
         // Validate and set type (default STATIC_WEBSITE, allowed WEB_APP)
         const allowedTypes = ["STATIC_WEBSITE", "WEB_APP"];
@@ -3464,7 +3507,7 @@
         }
   
         // Define allowed meta fields (libVersion is automatically included and protected)
-        const allowedMetaFields = ["appVersion", "calculateLatency"];
+        const allowedMetaFields = ["appVersion", "calculateLatency", ...Object.keys(NUMERIC_SETTINGS)];
   
         // Validate and set only allowed meta values
         Object.keys(options).forEach((key) => {
@@ -3481,6 +3524,7 @@
                   instance.calculateLatency = options[key];
                 }
                 break;
+              // The numeric settings were read when the instance was made
             }
           } else if (key === "libVersion") {
             console.warn(

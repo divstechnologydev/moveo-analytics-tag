@@ -89,6 +89,14 @@ class TagServer {
     this.initScript = `window.moveo = MoveoOne.init(${args.join(", ")});`;
   }
 
+  /**
+   * Pages run `script` right after loading the Tag. For an init call whose arguments
+   * pagesInit cannot write, such as `NaN` or a number written as `700.0`.
+   */
+  pagesRun(script) {
+    this.initScript = script;
+  }
+
   /** Pages load the Tag without calling `MoveoOne.init`. */
   pagesDoNotInit() {
     this.initScript = "";
