@@ -9,4 +9,22 @@ const clickButton = (page, times) =>
 
 const clicksIn = (events) => events.filter((event) => event.prop.eA === "click");
 
-module.exports = { clickButton, clicksIn };
+/** Whether a request to the Event Service carries a click. */
+const hasClicks = (request) => clicksIn(request.json.events).length > 0;
+
+/** Every event with action `action` the Event Service has received. */
+const sent = (server, action) => server.events().filter((event) => event.prop.eA === action);
+
+/** Starts `MoveoOne.predict` on the page without waiting for it; `predictionOf` reads how it ended. */
+const startPredict = (page) =>
+  page.evaluate(() => {
+    window.prediction = undefined;
+    MoveoOne.predict("model-1").then((result) => (window.prediction = result));
+  });
+
+const predictionOf = (page) => page.evaluate(() => window.prediction);
+
+/** What `predict` returns when it gave up after `ms` milliseconds. */
+const timedOutAfter = (ms) => ({ success: false, status: "timeout", message: `Request timed out after ${ms} milliseconds` });
+
+module.exports = { clickButton, clicksIn, hasClicks, sent, startPredict, predictionOf, timedOutAfter };

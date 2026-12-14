@@ -1,15 +1,6 @@
 // The Options an Integrator sets in `MoveoOne.init`: predictTimeout, maxBufferSize and flushInterval.
 const { test, expect, TOKEN } = require("./support/fixtures");
-const { clickButton, clicksIn } = require("./support/end-user");
-
-/** Starts `MoveoOne.predict` on the page without waiting for it; `predictionOf` reads how it ended. */
-const startPredict = (page) =>
-  page.evaluate(() => {
-    window.prediction = undefined;
-    MoveoOne.predict("model-1").then((result) => (window.prediction = result));
-  });
-
-const predictionOf = (page) => page.evaluate(() => window.prediction);
+const { clickButton, clicksIn, hasClicks, sent, startPredict, predictionOf } = require("./support/end-user");
 
 test.describe("predictTimeout", () => {
   test("predict gives up after the predictTimeout given to init and says so", async ({ page, server }) => {
@@ -72,8 +63,6 @@ test.describe("predictTimeout", () => {
   }
 });
 
-const hasClicks = (request) => request.json.events.some((event) => event.prop.eA === "click");
-
 test.describe("maxBufferSize", () => {
   /** Opens the quiet page with `initArguments` (source text) and waits until the Session has started and the page is still. */
   async function openStarted(page, server, initArguments) {
@@ -134,8 +123,6 @@ test.describe("maxBufferSize", () => {
 });
 
 test.describe("flushInterval", () => {
-  const sent = (server, action) => server.events().filter((event) => event.prop.eA === action);
-
   // The page's clock is the test's, so the moment of each flush is exact to the millisecond
   for (const [given, applied] of [
     ["1000", 1000],

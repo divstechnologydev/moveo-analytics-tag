@@ -1,5 +1,5 @@
-// The HTTP server the Tag under test talks to. It stands in for the Event Service (events
-// and Remote Config) and Dolphin (the Tag is built with its two address placeholders pointing here), answers the
+// The HTTP server the Tag under test talks to. It stands in for the Event Service (events and
+// Remote Config) and Dolphin (the Tag is built with its two address placeholders pointing here), answers the
 // End User IP request the browser intercepts, and serves the test pages and the Tag itself.
 // It records every request the Tag sends and plays back the responses a test configures.
 const fs = require("node:fs");
@@ -154,13 +154,7 @@ class TagServer {
       return;
     }
     if (response.delayMs) {
-      const delayed = { reply };
-      delayed.timer = setTimeout(() => {
-        this.delayed.delete(delayed);
-        this.play({ ...response, delayMs: 0 }, reply, route);
-      }, response.delayMs);
-      this.delayed.add(delayed);
-      return;
+      return this.later(reply, response.delayMs, () => this.play({ ...response, delayMs: 0 }, reply, route));
     }
     if (response.drop) return reply.drop();
     if (response.redirectTo) {
@@ -177,12 +171,16 @@ class TagServer {
       body: isText ? response.body : JSON.stringify(response.body ?? {}),
     };
     if (!response.bodyDelayMs) return reply.send(answer);
+    this.later(reply, response.bodyDelayMs, reply.sendHead(answer));
+  }
+
+  /** Runs `action` after `ms`, unless the server is closed first: then the request is dropped. */
+  later(reply, ms, action) {
     const delayed = { reply };
-    const sendBody = reply.sendHead(answer);
     delayed.timer = setTimeout(() => {
       this.delayed.delete(delayed);
-      sendBody();
-    }, response.bodyDelayMs);
+      action();
+    }, ms);
     this.delayed.add(delayed);
   }
 

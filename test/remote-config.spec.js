@@ -1,7 +1,7 @@
 // Remote Config: the request `MoveoOne.init` starts for it, when that request is made, and
 // that tracking and `predict` go on without it.
 const { test, expect, TOKEN } = require("./support/fixtures");
-const { clickButton, clicksIn } = require("./support/end-user");
+const { clickButton, hasClicks } = require("./support/end-user");
 const { buildTag } = require("./support/build-tag");
 const path = require("node:path");
 
@@ -30,23 +30,75 @@ test.describe("the request", () => {
     expect(pageOutput.errors).toEqual([]);
   });
 
-  test("the request carries no cookies and asks the browser to leave its HTTP cache out of it", async ({ page, context, server }) => {
-    await context.addCookies([{ name: "visitor", value: "42", url: server.remoteConfigUrl, sameSite: "Lax" }]);
-    // An answer the browser would be free to keep and reuse for an hour
-    server.respond("remoteConfig", { body: { version: 0 }, headers: { "Cache-Control": "public, max-age=3600" } });
+  test("the request carries no cookies", async ({
+    page,
+    context,
+    server,
+    tagBuild,
+  }, testInfo) => {
+    // A Tag whose Event Service is on the website's own origin: the one place a browser would
+    // send the website's cookies along by itself.
+    const eventsPath = new URL(server.apiUrl).pathname;
+    server.serveTag(
+      buildTag({
+        sourceFile: TAG_SOURCE,
+        apiUrl: `${server.siteOrigin}${eventsPath}`,
+        dolphinUrl: server.dolphinUrl,
+        minify: tagBuild === "minified",
+        outFile: testInfo.outputPath("tag-on-the-site-origin.js"),
+      })
+    );
+    await context.addCookies([{ name: "visitor", value: "42", url: server.siteOrigin }]);
+    const remoteConfigRequests = () => server.requestsTo("remoteConfig");
 
     await page.goto(`${server.siteOrigin}/quiet.html`);
-    await server.waitForRequest("remoteConfig");
-    await page.reload();
-    await server.waitForRequest("remoteConfig", (request) => request !== server.requestsTo("remoteConfig")[0]);
+    const first = await server.waitForRequest("remoteConfig");
     await page.waitForTimeout(300);
+    // The cookie is there to be sent: the event request, which the Tag sends as before, carries it
+    expect((await server.waitForRequest("events")).headers.cookie).toBe("visitor=42");
+    expect(new URL(first.url).origin).toBe(server.siteOrigin);
+    expect(first.headers.cookie).toBeUndefined();
 
-    // The reload asked the server again instead of reusing the cacheable answer
-    const requests = server.requestsTo("remoteConfig");
-    expect(requests).toHaveLength(2);
-    for (const request of requests) {
-      expect(request.headers.cookie).toBeUndefined();
-      expect(request.headers["cache-control"]).toBe("no-cache");
+    await page.reload();
+    await expect.poll(() => remoteConfigRequests().length).toBe(2);
+    expect(remoteConfigRequests()[1].headers.cookie).toBeUndefined();
+  });
+
+  test("the request is not answered from the browser's HTTP cache and its answer is not kept in it", async ({ browser, server }) => {
+    // The browser turns its HTTP cache off for a page whose requests are intercepted, as those of
+    // the `page` fixture are. This page is not intercepted. To keep it on this machine all the
+    // same, its End User is already in a Session, so the Tag has no IP address to ask for.
+    const context = await browser.newContext();
+    await context.addInitScript(() => {
+      localStorage.setItem("moveo-session-id", "3f0c1d2e-0000-4000-8000-000000000001");
+      localStorage.setItem("moveo-session-timestamp", Date.now().toString());
+      localStorage.setItem("moveo-last-path", "/quiet.html");
+    });
+    const page = await context.newPage();
+    // An answer the browser is free to keep and reuse for an hour
+    server.respond("remoteConfig", { body: { version: 0 }, headers: { "Cache-Control": "public, max-age=3600" } });
+    const asked = () => server.requestsTo("remoteConfig").length;
+    /** A request from the page that takes the answer from the HTTP cache if it is there. */
+    const askCacheFirst = (url) => page.evaluate((url) => fetch(url, { cache: "force-cache" }).then((response) => response.text()), url);
+
+    try {
+      await page.goto(`${server.siteOrigin}/quiet.html`);
+      const first = await server.waitForRequest("remoteConfig");
+      await page.waitForTimeout(300);
+
+      // Not kept: the answer to the Tag's request is not in the cache, so the server is asked
+      await askCacheFirst(first.url);
+      expect(asked()).toBe(2);
+      // The cache does work here: that answer was kept, and asking again does not reach the server
+      await askCacheFirst(first.url);
+      expect(asked()).toBe(2);
+
+      // Not answered from it: the Tag of the next Launch asks the server although an answer is kept
+      await page.reload();
+      await expect.poll(asked).toBe(3);
+      expect(server.requestsTo("ip")).toEqual([]);
+    } finally {
+      await context.close();
     }
   });
 
@@ -65,7 +117,7 @@ test.describe("the request", () => {
     expect(await page.evaluate(() => window.returnedAtOnce)).toBe(true);
     await server.waitForEvent((event) => event.type === "start_session");
     await clickButton(page, 100);
-    const full = await server.waitForRequest("events", (r) => clicksIn(r.json.events).length > 0, { timeoutMs: 1500 });
+    const full = await server.waitForRequest("events", hasClicks, { timeoutMs: 1500 });
     expect(full.json.events).toHaveLength(100);
     const prediction = await page.evaluate(() => MoveoOne.predict("model-1"));
     expect(prediction).toMatchObject({ success: true, status: "success" });
@@ -191,8 +243,6 @@ test.describe("failure and retry", () => {
   const RECEIVED = { version: 2, predict_timeout_ms: 900 };
   const LONGER_THAN_THE_RETRY_DELAY = 6500;
 
-  const timedOutAfter = (ms) => ({ success: false, status: "timeout", message: `Request timed out after ${ms} milliseconds` });
-
   /** The predict timeout in effect, read the only way a page can: from the result of a predict that is never answered. */
   async function predictTimeoutOf(page, server) {
     server.respond("predict", { hold: true });
@@ -202,7 +252,7 @@ test.describe("failure and retry", () => {
   }
 
   /** Opens the quiet page, where the Integrator set a predict timeout of 300 ms, with the Remote Config route answering `responses`. */
-  async function openWith(page, server, responses) {
+  async function openAnswering(page, server, responses) {
     server.respond("remoteConfig", responses);
     server.pagesInit(TOKEN, { predictTimeout: 300 });
     await page.goto(`${server.siteOrigin}/quiet.html`);
@@ -221,14 +271,14 @@ test.describe("failure and retry", () => {
     ["a redirect", (server) => ({ redirectTo: elsewhere(server), status: 302 })],
   ]) {
     test(`after ${name} the fetch is retried once, 5 seconds later, and nothing waits for it`, async ({ page, server, pageOutput }) => {
-      await openWith(page, server, [failure(server), { body: RECEIVED }]);
+      await openAnswering(page, server, [failure(server), { body: RECEIVED }]);
       const [first] = server.requestsTo("remoteConfig");
 
       // Before the retry: the values the Tag had, and tracking and predict as usual
       await server.waitForEvent((event) => event.type === "start_session");
       expect(await predictTimeoutOf(page, server)).toBe(300);
       await clickButton(page, 100);
-      await server.waitForRequest("events", (r) => clicksIn(r.json.events).length > 0, { timeoutMs: 1500 });
+      await server.waitForRequest("events", hasClicks, { timeoutMs: 1500 });
       expect(server.requestsTo("remoteConfig")).toHaveLength(1);
 
       const second = await secondRequest(server);
@@ -247,7 +297,7 @@ test.describe("failure and retry", () => {
   }
 
   test("a request not answered within 10 seconds is abandoned and retried once, 5 seconds later", async ({ page, server, pageOutput }) => {
-    await openWith(page, server, [{ hold: true }, { body: RECEIVED }]);
+    await openAnswering(page, server, [{ hold: true }, { body: RECEIVED }]);
     const [first] = server.requestsTo("remoteConfig");
 
     const second = await secondRequest(server, 20000);
@@ -260,7 +310,7 @@ test.describe("failure and retry", () => {
 
   test("the 10 seconds are for the whole request: a body that arrives later is not used", async ({ page, server, pageOutput }) => {
     // The status and headers come at once; the body, with a value in it, 12 seconds later
-    await openWith(page, server, [{ body: RECEIVED, bodyDelayMs: 12000 }, { body: { version: 2 } }]);
+    await openAnswering(page, server, [{ body: RECEIVED, bodyDelayMs: 12000 }, { body: { version: 2 } }]);
     const [first] = server.requestsTo("remoteConfig");
 
     const second = await secondRequest(server, 20000);
@@ -278,7 +328,7 @@ test.describe("failure and retry", () => {
     ["a redirect", (server) => ({ redirectTo: elsewhere(server), status: 307 })],
   ]) {
     test(`a retry that fails with ${name} is not retried again, and the values the Tag had stay`, async ({ page, server, pageOutput }) => {
-      await openWith(page, server, failure(server));
+      await openAnswering(page, server, failure(server));
 
       await secondRequest(server);
       await page.waitForTimeout(LONGER_THAN_THE_RETRY_DELAY);
@@ -291,6 +341,17 @@ test.describe("failure and retry", () => {
       expect(pageOutput.errors).toEqual([]);
     });
   }
+
+  test("a retry that is not answered within 10 seconds is not retried again", async ({ page, server, pageOutput }) => {
+    await openAnswering(page, server, [{ status: 503 }, { hold: true }]);
+
+    await secondRequest(server);
+    await page.waitForTimeout(10000 + LONGER_THAN_THE_RETRY_DELAY);
+
+    expect(server.requestsTo("remoteConfig")).toHaveLength(2);
+    expect(await predictTimeoutOf(page, server)).toBe(300);
+    expect(pageOutput.errors).toEqual([]);
+  });
 
   for (const [name, answer] of [
     ["a 400 status", { status: 400, body: RECEIVED }],
@@ -308,7 +369,7 @@ test.describe("failure and retry", () => {
     ["a JSON text", { body: '"predict_timeout_ms"' }],
   ]) {
     test(`${name} is not retried, and the values the Tag had stay`, async ({ page, server, pageOutput }) => {
-      await openWith(page, server, answer);
+      await openAnswering(page, server, answer);
 
       await page.waitForTimeout(LONGER_THAN_THE_RETRY_DELAY);
 

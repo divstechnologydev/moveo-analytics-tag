@@ -1,12 +1,12 @@
 // Obeying a Remote Config: for the predict timeout, the max buffer size and the flush interval,
 // the received value is used if set, otherwise the Option, otherwise the built-in default.
 const { test, expect, TOKEN } = require("./support/fixtures");
-const { clickButton, clicksIn } = require("./support/end-user");
+const { clickButton, clicksIn, hasClicks, sent, startPredict, predictionOf, timedOutAfter } = require("./support/end-user");
 
 const isRemoteConfig = (response) => new URL(response.url()).pathname === "/api/remote-config";
 
 /** Resolves once the page has the answer to a Remote Config request and has had a moment to take it in. */
-async function received(page, answered) {
+async function takenIn(page, answered) {
   await (await answered).finished();
   await page.waitForTimeout(100);
 }
@@ -20,14 +20,14 @@ async function openWith(page, server, remoteConfig, initArguments = `"${TOKEN}"`
   server.pagesRun(`window.moveo = MoveoOne.init(${initArguments});`);
   const answered = page.waitForResponse(isRemoteConfig);
   await page.goto(`${server.siteOrigin}/quiet.html`);
-  await received(page, answered);
+  await takenIn(page, answered);
 }
 
 /** Answers the Remote Config request the server is holding and resolves once the Tag has received it. */
-async function arrive(page, server, remoteConfig) {
+async function releaseRemoteConfig(page, server, remoteConfig) {
   const answered = page.waitForResponse(isRemoteConfig);
   server.release("remoteConfig", { body: remoteConfig });
-  await received(page, answered);
+  await takenIn(page, answered);
 }
 
 const initWith = (options) => (options ? `"${TOKEN}", ${options}` : `"${TOKEN}"`);
@@ -38,20 +38,6 @@ const timedPredict = (page) =>
     const result = await MoveoOne.predict("model-1");
     return { result, ms: performance.now() - startedAt };
   });
-
-const startPredict = (page) =>
-  page.evaluate(() => {
-    window.prediction = undefined;
-    MoveoOne.predict("model-1").then((result) => (window.prediction = result));
-  });
-
-const predictionOf = (page) => page.evaluate(() => window.prediction);
-
-const timedOutAfter = (ms) => ({ success: false, status: "timeout", message: `Request timed out after ${ms} milliseconds` });
-
-const hasClicks = (request) => clicksIn(request.json.events).length > 0;
-
-const sent = (server, action) => server.events().filter((event) => event.prop.eA === action);
 
 test.describe("predict_timeout_ms", () => {
   // [the value as written in the answer, or null when the answer does not have the field; the Options; the timeout that applies]
@@ -248,6 +234,19 @@ test("each value is decided on its own: a field of the wrong type and fields the
   expect(pageOutput.errors).toEqual([]);
 });
 
+test("a value missing from the answer leaves the Option in effect for that value only", async ({ page, server }) => {
+  await openWith(page, server, { version: 5, predict_timeout_ms: 900 }, initWith("{ predictTimeout: 300, maxBufferSize: 40 }"));
+  await server.waitForEvent((event) => event.type === "start_session");
+  await page.waitForTimeout(300);
+
+  await clickButton(page, 45);
+  const forced = await server.waitForRequest("events", hasClicks, { timeoutMs: 1500 });
+  expect(forced.json.events).toHaveLength(40);
+
+  server.respond("predict", { hold: true });
+  expect((await timedPredict(page)).result).toEqual(timedOutAfter(900));
+});
+
 test("an Organization with nothing set leaves the Options and the defaults as they are", async ({ page, server }) => {
   await openWith(page, server, { version: 0 }, initWith("{ maxBufferSize: 40 }"));
   await server.waitForEvent((event) => event.type === "start_session");
@@ -272,7 +271,7 @@ test.describe("a Remote Config that arrives while the page is open", () => {
     const before = await timedPredict(page);
     expect(before.result).toEqual(timedOutAfter(500));
 
-    await arrive(page, server, { version: 4, predict_timeout_ms: 900 });
+    await releaseRemoteConfig(page, server, { version: 4, predict_timeout_ms: 900 });
 
     const after = await timedPredict(page);
     expect(after.result).toEqual(timedOutAfter(900));
@@ -294,7 +293,7 @@ test.describe("a Remote Config that arrives while the page is open", () => {
     await page.waitForTimeout(1500);
 
     await clickButton(page, 30);
-    await arrive(page, server, { version: 4, max_buffer_size: 10 });
+    await releaseRemoteConfig(page, server, { version: 4, max_buffer_size: 10 });
     await page.waitForTimeout(500);
     expect(clicksIn(server.events())).toHaveLength(0);
 
@@ -317,7 +316,7 @@ test.describe("a Remote Config that arrives while the page is open", () => {
 
     // 2 seconds into the first 5-second timer, a flush interval of 1 second arrives
     await page.clock.runFor(2000);
-    await arrive(page, server, { version: 4, flush_interval_ms: 1000 });
+    await releaseRemoteConfig(page, server, { version: 4, flush_interval_ms: 1000 });
 
     await page.clock.runFor(2999);
     await page.waitForTimeout(250);
