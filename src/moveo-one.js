@@ -150,6 +150,16 @@
       }
     }
 
+    // Removes the Saved Copy, if there is one. Where sessionStorage is missing or refuses, there
+    // is nothing more to do, and nothing is thrown.
+    function removeSavedCopy() {
+      try {
+        window.sessionStorage.removeItem(SAVED_COPY_KEY);
+      } catch (error) {
+        // nothing to remove, or nothing the Tag may touch
+      }
+    }
+
     // Optional DOM hooks; when absent site-wide, lookups return null / fallbacks and
     // sg, eID, eT, eV, and impression eligibility match pre–Moveo-attribute behavior.
     const DATA_MOVEO_ELEMENT_ID = "data-moveo-element-id";
@@ -180,8 +190,18 @@
         // A line for each value that was clamped or ignored, logged with the values in effect
         this.optionNotes = [];
         this.options = readOptions(options, (line) => this.optionNotes.push(line));
-        // The Saved Copy this Launch began with, if any. Read here and at no other moment.
-        this.savedCopy = readSavedCopy(this.tokenFingerprint());
+        // Whether Remote Config is on: only the boolean false turns it off. Fixed for the page.
+        this.remoteConfigEnabled = options.remoteConfigEnabled !== false;
+        if (options.remoteConfigEnabled !== undefined && typeof options.remoteConfigEnabled !== "boolean") {
+          this.optionNotes.push("Option remoteConfigEnabled ignored: not true or false");
+        }
+        // The Saved Copy this Launch began with, if any. Read here and at no other moment. With
+        // Remote Config off it is not read, and one an earlier page left is removed.
+        if (this.remoteConfigEnabled) {
+          this.savedCopy = readSavedCopy(this.tokenFingerprint());
+        } else {
+          removeSavedCopy();
+        }
         // The Remote Config in use. It is replaced as a whole, never changed field by field.
         this.remoteConfig = this.savedCopy ? this.savedCopy.remoteConfig : NO_REMOTE_CONFIG;
         this.context = "WEB_STATIC";
@@ -299,6 +319,10 @@
       // for the answer and nothing here throws. A failure that may pass is followed by one more
       // attempt, and that one by none.
       startRemoteConfig() {
+        if (!this.remoteConfigEnabled) {
+          this.log("Remote Config is off (remoteConfigEnabled: false): it is not fetched and no Saved Copy is kept.");
+          return;
+        }
         const saved = this.savedCopy;
         if (saved) {
           const age = saved.ageMs < 0 ? "its time is in the future" : `${Math.floor(saved.ageMs / 1000)}s old`;
@@ -3654,7 +3678,7 @@
         }
   
         // Define allowed meta fields (libVersion is automatically included and protected)
-        const allowedMetaFields = ["appVersion", ...Object.keys(SETTINGS)];
+        const allowedMetaFields = ["appVersion", ...Object.keys(SETTINGS), "remoteConfigEnabled"];
   
         // Validate and set only allowed meta values
         Object.keys(options).forEach((key) => {

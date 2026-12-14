@@ -84,7 +84,7 @@ test.describe("the logging key of init", () => {
           type: "warning",
           text:
             'MoveoOne: Invalid meta field "colour" ignored. Allowed fields: appVersion, calculateLatency, predictTimeout, ' +
-            "maxBufferSize, flushInterval, logging. Note: libVersion is automatically included.",
+            "maxBufferSize, flushInterval, logging, remoteConfigEnabled. Note: libVersion is automatically included.",
         },
         {
           type: "warning",
