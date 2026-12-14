@@ -23,7 +23,7 @@ async function arriveAt(page, server, path) {
 }
 
 /** What the Tag sends while an End User browses the multi-page website. */
-async function visitWebsite(page, server) {
+async function browseWebsite(page, server) {
   await arriveAt(page, server, "/site/index.html");
   await page.click("#add-to-cart");
   await page.selectOption("#topic", "harvest");
@@ -45,7 +45,7 @@ async function visitWebsite(page, server) {
 }
 
 /** What the Tag sends while an End User moves around the single-page app. */
-async function visitApp(page, server) {
+async function useApp(page, server) {
   await arriveAt(page, server, "/app/");
   await page.click("#new-task");
   await page.click("#go-plots"); // history.pushState
@@ -61,13 +61,13 @@ async function visitApp(page, server) {
   await page.waitForTimeout(1500);
 }
 
-/** Runs one visit by a new End User against one Tag build and returns every event the Event Service received. */
-async function eventsOfVisit({ context, server, tagFile, visit }) {
+/** Runs one Session of a new End User against one Tag build and returns every event the Event Service received. */
+async function eventsOfSession({ context, server, tagFile, browse }) {
   const alreadyReceived = server.events().length;
   server.serveTag(tagFile);
 
   const page = await context.newPage();
-  await visit(page, server);
+  await browse(page, server);
   // Leave the website (what is buffered is sent), then forget this End User
   await page.goto(`${server.siteOrigin}/blank.html`);
   await page.waitForTimeout(700);
@@ -99,17 +99,17 @@ function comparable(events) {
 
 const actionsIn = (events) => [...new Set(events.map((event) => event.prop.eA).filter(Boolean))];
 
-for (const [name, visit, expectedActions] of [
-  ["a multi-page website", visitWebsite, ["page_view", "viewport_size", "appear", "disappear", "click", "form_change", "hover", "scroll"]],
-  ["a single-page app", visitApp, ["page_view", "viewport_size", "appear", "disappear", "click"]],
+for (const [name, browse, expectedActions] of [
+  ["a multi-page website", browseWebsite, ["page_view", "viewport_size", "appear", "disappear", "click", "form_change", "hover", "scroll"]],
+  ["a single-page app", useApp, ["page_view", "viewport_size", "appear", "disappear", "click"]],
 ]) {
   test(`on ${name}, the Tag sends the same events as the released Tag`, async ({ context, server, builtTags }) => {
     test.setTimeout(60000);
 
-    const released = await eventsOfVisit({ context, server, tagFile: builtTags.released, visit });
-    const current = await eventsOfVisit({ context, server, tagFile: builtTags.current, visit });
+    const released = await eventsOfSession({ context, server, tagFile: builtTags.released, browse });
+    const current = await eventsOfSession({ context, server, tagFile: builtTags.current, browse });
 
-    // The released fixture really ran, and the visit produced the kinds of event it is meant to
+    // The released fixture really ran, and the Session produced the kinds of event it is meant to
     expect(released[0]).toMatchObject({ type: "start_session", meta: { libVersion: RELEASED_VERSION } });
     expect(actionsIn(released)).toEqual(expect.arrayContaining(expectedActions));
     expect(new Set(released.map((event) => event.sId)).size).toBe(1);

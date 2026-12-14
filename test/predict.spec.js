@@ -56,6 +56,8 @@ test("predict before init returns not_initialized without any network request", 
 
 test("predict without a usable model id returns invalid_model_id without any network request", async ({ page, server }) => {
   await openPage(page, server);
+  await server.waitForRequest("health"); // the last request the page load itself causes
+  const requestsBefore = server.requests.length;
 
   for (const modelId of ["", "   ", null, 42]) {
     const { result } = await predict(page, modelId);
@@ -69,6 +71,7 @@ test("predict without a usable model id returns invalid_model_id without any net
 
   expect(server.requestsTo("predict")).toEqual([]);
   expect(server.requestsTo("latency")).toEqual([]);
+  expect(server.requests).toHaveLength(requestsBefore);
 });
 
 test.describe("latency report", () => {

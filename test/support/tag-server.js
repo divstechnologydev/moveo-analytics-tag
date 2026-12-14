@@ -47,7 +47,7 @@ function routeOf(pathname) {
   if (pathname === EVENTS_PATH) return "events";
   if (pathname === `${DOLPHIN_PATH}/health`) return "health";
   if (pathname === `${DOLPHIN_PATH}/api/prediction-latency`) return "latency";
-  if (/^\/dolphin\/api\/models\/[^/]+\/predict$/.test(pathname)) return "predict";
+  if (pathname.startsWith(`${DOLPHIN_PATH}/api/models/`) && pathname.endsWith("/predict")) return "predict";
   if (pathname.startsWith("/event-service/") || pathname.startsWith(`${DOLPHIN_PATH}/`)) return "unknown";
   return null; // a page or the Tag script
 }
@@ -76,7 +76,7 @@ class TagServer {
     this.requests = [];
     this.responses = {};
     this.held = [];
-    this.timers = new Set();
+    this.delayed = new Set();
     this.closed = false;
     this.handle = this.handle.bind(this);
   }
@@ -111,14 +111,18 @@ class TagServer {
    * An array answers successive requests in turn; its last entry repeats.
    */
   respond(route, response) {
+    if (!(route in DEFAULT_RESPONSES)) throw new Error(`Unknown route "${route}"`);
     this.responses[route] = Array.isArray(response) ? [...response] : response;
   }
 
-  /** Answer every request held on a route, with `response` or the route's default. */
+  /**
+   * Answer every request now held on a route, with `response` or the route's default.
+   * Later requests to the route are held again until respond() says otherwise.
+   */
   release(route, response = DEFAULT_RESPONSES[route]) {
     const waiting = this.held.filter((held) => held.route === route);
     this.held = this.held.filter((held) => held.route !== route);
-    waiting.forEach((held) => this.play(response, held.reply));
+    waiting.forEach((held) => this.play(response, held.reply, route));
   }
 
   nextResponse(route) {
@@ -135,11 +139,12 @@ class TagServer {
       return;
     }
     if (response.delayMs) {
-      const timer = setTimeout(() => {
-        this.timers.delete(timer);
+      const delayed = { reply };
+      delayed.timer = setTimeout(() => {
+        this.delayed.delete(delayed);
         this.play({ ...response, delayMs: 0 }, reply, route);
       }, response.delayMs);
-      this.timers.add(timer);
+      this.delayed.add(delayed);
       return;
     }
     if (response.drop) return reply.drop();
@@ -215,11 +220,11 @@ class TagServer {
     // The single-page app answers every one of its paths with the same document
     if (relative.startsWith("/app/") && !path.extname(relative)) relative = "/app/index.html";
     const file = path.join(this.pagesDir, path.normalize(relative));
-    if (!file.startsWith(this.pagesDir) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+    if (!file.startsWith(this.pagesDir + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
       return res.writeHead(404, headers).end("Not found");
     }
     const contentType = CONTENT_TYPES[path.extname(file)] || "application/octet-stream";
-    const content = fs.readFileSync(file, "utf8").replace(INIT_MARKER, this.initScript);
+    const content = fs.readFileSync(file, "utf8").replace(INIT_MARKER, () => this.initScript);
     res.writeHead(200, { ...headers, "Content-Type": contentType }).end(content);
   }
 
@@ -276,8 +281,11 @@ class TagServer {
   /** Stop answering: held and delayed requests are dropped. */
   close() {
     this.closed = true;
-    this.timers.forEach((timer) => clearTimeout(timer));
-    this.timers.clear();
+    this.delayed.forEach(({ timer, reply }) => {
+      clearTimeout(timer);
+      reply.drop();
+    });
+    this.delayed.clear();
     this.held.forEach((held) => held.reply.drop());
     this.held = [];
   }

@@ -18,8 +18,8 @@ const TERSER = require.resolve("terser/bin/terser");
 function buildTag({ sourceFile, apiUrl, dolphinUrl, minify, outFile }) {
   const filled = fs
     .readFileSync(sourceFile, "utf8")
-    .replaceAll("{{API_URL}}", apiUrl)
-    .replaceAll("{{DOLPHIN_URL}}", dolphinUrl);
+    .replaceAll("{{API_URL}}", () => apiUrl)
+    .replaceAll("{{DOLPHIN_URL}}", () => dolphinUrl);
 
   fs.mkdirSync(path.dirname(outFile), { recursive: true });
   if (!minify) {

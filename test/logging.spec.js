@@ -1,7 +1,7 @@
 // What the Tag prints to the console with logging as it is today: off.
 const { test, expect, TOKEN } = require("./support/fixtures");
 
-test("the Tag prints nothing during a normal visit", async ({ page, server, pageOutput }) => {
+test("the Tag prints nothing while an End User browses a website", async ({ page, server, pageOutput }) => {
   await page.goto(`${server.siteOrigin}/site/index.html`);
   await server.waitForEvent((event) => event.type === "start_session");
   await page.click("#add-to-cart");
