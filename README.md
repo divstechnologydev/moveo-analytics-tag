@@ -354,3 +354,29 @@ To disable latency tracking:
   });
 </script>
 ```
+
+## Contributing
+
+### Running the tests
+
+```bash
+npm install
+npm test
+```
+
+The tests load the Tag in the Google Chrome installed on your machine, driven by [Playwright](https://playwright.dev). No browser is downloaded, and no test reaches a Moveo One service: the Tag is built the way the deploy workflows build it, with its two address placeholders pointing at an HTTP server inside the test process, and the request for the End User's IP address is intercepted in the browser and answered by that same server.
+
+Every test runs twice, against the source (`src/moveo-one.js`) and against the minified build, and each one gets a browser context and a server of its own. Node.js 20 or newer is needed to run them.
+
+```bash
+npx playwright test test/predict.spec.js   # one file
+npx playwright test --project=minified     # the minified build only
+npx playwright test --headed               # watch the browser
+```
+
+- `test/*.spec.js`: the tests. They assert on what a website and Moveo One can see: the requests the Tag sends, what `predict` returns, what is printed to the console and what is in browser storage.
+- `test/support/`: the Tag build, the test server (`tag-server.js`) and the Playwright fixtures.
+- `test/pages/`: the pages the tests open, a multi-page website (`site/`) and a single-page app that changes the path with the history API (`app/`).
+- `test/released/`: the source of the Tag as last released. `released-parity.spec.js` runs it and the current Tag through the same visits and requires the same events from both, apart from times, Session ids and `libVersion`. When a version is released, replace the file with that version's source.
+
+Nothing under `test/` is deployed. The deploy workflows upload only the minified `src/moveo-one.js`.

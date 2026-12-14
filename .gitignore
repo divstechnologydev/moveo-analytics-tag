@@ -4,6 +4,9 @@ node_modules/
 # Build output
 dist/
 
+# Test output
+test-results/
+
 # Environment files
 .env
 .env.local
