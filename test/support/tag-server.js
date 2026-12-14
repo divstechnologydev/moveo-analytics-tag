@@ -1,5 +1,5 @@
-// The HTTP server the Tag under test talks to. It stands in for the Event Service and
-// Dolphin (the Tag is built with its two address placeholders pointing here), answers the
+// The HTTP server the Tag under test talks to. It stands in for the Event Service (events
+// and Remote Config) and Dolphin (the Tag is built with its two address placeholders pointing here), answers the
 // End User IP request the browser intercepts, and serves the test pages and the Tag itself.
 // It records every request the Tag sends and plays back the responses a test configures.
 const fs = require("node:fs");
@@ -7,6 +7,8 @@ const path = require("node:path");
 
 const EVENTS_PATH = "/event-service/api/analytic/event";
 const DOLPHIN_PATH = "/dolphin";
+// Remote Config is served at the root of the Event Service's host, whatever path events are sent to
+const REMOTE_CONFIG_PATH = "/api/remote-config";
 const IP_ADDRESS_URL = "https://api.moveo.one/api/my-ip";
 const INIT_MARKER = "/* MoveoOne.init */";
 
@@ -23,6 +25,8 @@ const CORS_HEADERS = {
 
 const DEFAULT_RESPONSES = {
   events: { status: 200, body: {} },
+  // An Organization that has set nothing
+  remoteConfig: { status: 200, body: { version: 0 } },
   health: { status: 200, body: { status: "ok" } },
   predict: { status: 200, body: { prediction_probability: 0.85, prediction_binary: true } },
   latency: { status: 200, body: {} },
@@ -40,11 +44,13 @@ function addressesFor(port) {
     siteOrigin: `http://localhost:${port}`,
     apiUrl: `http://127.0.0.1:${port}${EVENTS_PATH}`,
     dolphinUrl: `http://127.0.0.1:${port}${DOLPHIN_PATH}`,
+    remoteConfigUrl: `http://127.0.0.1:${port}${REMOTE_CONFIG_PATH}`,
   };
 }
 
 function routeOf(pathname) {
   if (pathname === EVENTS_PATH) return "events";
+  if (pathname === REMOTE_CONFIG_PATH) return "remoteConfig";
   if (pathname === `${DOLPHIN_PATH}/health`) return "health";
   if (pathname === `${DOLPHIN_PATH}/api/prediction-latency`) return "latency";
   if (pathname.startsWith(`${DOLPHIN_PATH}/api/models/`) && pathname.endsWith("/predict")) return "predict";
@@ -110,9 +116,10 @@ class TagServer {
   // ---- playback ----
 
   /**
-   * Configure what a route answers from now on. Routes: events, health, predict, latency, ip, unknown.
+   * Configure what a route answers from now on. Routes: events, remoteConfig, health, predict, latency, ip, unknown.
    * A response is one of
    *   { status, headers, body, delayMs }  body: object (sent as JSON) or string
+   *   { ..., bodyDelayMs }                the status and headers at once, the body that much later
    *   { redirectTo, status }              3xx with a Location header (302 unless given)
    *   { drop: true }                      the connection is closed without an answer
    *   { hold: true }                      no answer until release(route) or the end of the test
@@ -164,11 +171,19 @@ class TagServer {
       });
     }
     const isText = typeof response.body === "string";
-    reply.send({
+    const answer = {
       status: response.status || 200,
       headers: { "Content-Type": isText ? "text/plain" : "application/json", ...response.headers },
       body: isText ? response.body : JSON.stringify(response.body ?? {}),
-    });
+    };
+    if (!response.bodyDelayMs) return reply.send(answer);
+    const delayed = { reply };
+    const sendBody = reply.sendHead(answer);
+    delayed.timer = setTimeout(() => {
+      this.delayed.delete(delayed);
+      sendBody();
+    }, response.bodyDelayMs);
+    this.delayed.add(delayed);
   }
 
   record(route, { url, method, headers, body }) {
@@ -193,6 +208,11 @@ class TagServer {
     const route = routeOf(url.pathname);
     if (route === null) return this.servePage(url.pathname, res);
 
+    // One connection per request. When a connection the browser is reusing is closed without an
+    // answer, the browser sends the request again by itself, and a dropped request would be
+    // recorded twice though the Tag sent it once.
+    res.setHeader("Connection", "close");
+
     // A CORS preflight is the browser's request, not the Tag's: answered, not recorded.
     // (With request interception on, Playwright answers preflights itself and none arrive here.)
     if (req.method === "OPTIONS") {
@@ -211,6 +231,11 @@ class TagServer {
       });
       const reply = {
         send: ({ status, headers, body }) => res.writeHead(status, { ...CORS_HEADERS, ...headers }).end(body),
+        // The status and headers now; the returned function sends the body and ends the answer
+        sendHead: ({ status, headers, body }) => {
+          res.writeHead(status, { ...CORS_HEADERS, ...headers }).flushHeaders();
+          return () => res.end(body);
+        },
         drop: () => req.socket.destroy(),
       };
       this.play(this.nextResponse(route), reply, route);

@@ -10,12 +10,13 @@
     const REDACTED_VALUE = "[REDACTED]";
 
     // The settings that are whole numbers: the key of each in the object given to MoveoOne.init,
-    // its allowed range and the built-in default used when it is not set. This is the only place
-    // the ranges are written; they must agree with the ranges of the other Moveo One clients.
+    // its field in a Remote Config, its allowed range and the built-in default used when it is
+    // not set. This is the only place the ranges are written, for Options and for received values
+    // alike; they must agree with the ranges of the other Moveo One clients.
     const NUMERIC_SETTINGS = {
-      predictTimeout: { min: 100, max: 5000, builtIn: 500 }, // milliseconds
-      maxBufferSize: { min: 10, max: 5000, builtIn: 100 }, // events
-      flushInterval: { min: 1000, max: 300000, builtIn: 5000 }, // milliseconds
+      predictTimeout: { remoteField: "predict_timeout_ms", min: 100, max: 5000, builtIn: 500 }, // milliseconds
+      maxBufferSize: { remoteField: "max_buffer_size", min: 10, max: 5000, builtIn: 100 }, // events
+      flushInterval: { remoteField: "flush_interval_ms", min: 1000, max: 300000, builtIn: 5000 }, // milliseconds
     };
 
     // A value given for a numeric setting, clamped to the setting's range.
@@ -35,6 +36,47 @@
         if (value !== undefined) options[setting] = value;
       });
       return options;
+    }
+
+    // Remote Config is asked for on the host events are sent to, so it needs no address of its own
+    const REMOTE_CONFIG_PATH = "/api/remote-config";
+    const REMOTE_CONFIG_TIME_LIMIT_MS = 10000; // for the whole request, body included
+    const REMOTE_CONFIG_RETRY_DELAY_MS = 5000;
+
+    // The address the Remote Config is asked for, or undefined when the built-in event address
+    // cannot be read as one. Nothing received at run time takes part in it.
+    function remoteConfigAddress() {
+      try {
+        const address = new URL(REMOTE_CONFIG_PATH, new URL(API_URL).origin);
+        address.searchParams.set("platform", "tag");
+        address.searchParams.set("lib_version", LIB_VERSION);
+        return address.href;
+      } catch (error) {
+        return undefined;
+      }
+    }
+
+    // The Remote Config in use before one is received in this Launch: version 0 with nothing set
+    const NO_REMOTE_CONFIG = { version: 0 };
+
+    // The Remote Config in the body of an answer, with each setting under the name its Option has.
+    // A field that is missing or not a whole number is left out, without discarding the rest;
+    // fields the Tag does not know are not read. Undefined when the body is not a JSON object.
+    function readRemoteConfig(body) {
+      let received;
+      try {
+        received = JSON.parse(body);
+      } catch (error) {
+        return undefined;
+      }
+      if (received === null || typeof received !== "object" || Array.isArray(received)) return undefined;
+
+      const remoteConfig = { version: Number.isInteger(received.version) ? received.version : 0 };
+      Object.keys(NUMERIC_SETTINGS).forEach((setting) => {
+        const value = numericSettingFrom(setting, received[NUMERIC_SETTINGS[setting].remoteField]);
+        if (value !== undefined) remoteConfig[setting] = value;
+      });
+      return remoteConfig;
     }
 
     // Optional DOM hooks; when absent site-wide, lookups return null / fallbacks and
@@ -65,6 +107,8 @@
         this.buffer = [];
         // The Options the Integrator set; a setting that is not among them has its built-in default
         this.options = readOptions(options);
+        // The Remote Config in use. It is replaced as a whole, never changed field by field.
+        this.remoteConfig = NO_REMOTE_CONFIG;
         this.context = "WEB_STATIC";
         this.type = "STATIC_WEBSITE";
         this.storageSource = "local";
@@ -129,10 +173,55 @@
         }, this.settingInEffect("flushInterval"));
       }
   
-      // The value of a setting in effect at this moment: the Option if set, otherwise the built-in default
+      // The value of a setting in effect at this moment: the Remote Config value if set,
+      // otherwise the Option if set, otherwise the built-in default
       settingInEffect(setting) {
+        const remote = this.remoteConfig[setting];
+        if (remote !== undefined) return remote;
         const option = this.options[setting];
         return option !== undefined ? option : NUMERIC_SETTINGS[setting].builtIn;
+      }
+
+      // Ask for the Remote Config in the background. Called once, by MoveoOne.init: this is the only
+      // moment a Launch decides to fetch. Nothing waits for the answer and nothing here throws.
+      // A failure that may pass is followed by one more attempt, and that one by none.
+      startRemoteConfig() {
+        const address = remoteConfigAddress();
+        if (address === undefined) return;
+        this.fetchRemoteConfig(address).then((mayPass) => {
+          if (mayPass) setTimeout(() => this.fetchRemoteConfig(address), REMOTE_CONFIG_RETRY_DELAY_MS);
+        });
+      }
+
+      // One request for the Remote Config. An answer that holds one puts it in use; anything else
+      // leaves the one in use as it is. Never rejects. Resolves with whether the request failed in
+      // a way that may pass: no response (which is also how a refused redirect and a refused
+      // preflight look), the time limit, or a 5xx status.
+      async fetchRemoteConfig(address) {
+        // The Tag's own timer: it limits the request as a whole, up to the last byte of the body
+        let timeLimit;
+        let body;
+        try {
+          const abandon = new AbortController();
+          timeLimit = setTimeout(() => abandon.abort(), REMOTE_CONFIG_TIME_LIMIT_MS);
+          const response = await fetch(address, {
+            method: "GET",
+            headers: { Authorization: this.token },
+            credentials: "omit", // no cookies
+            redirect: "error", // the Token goes to the Event Service only
+            cache: "no-store", // neither answered from the browser's HTTP cache nor kept in it
+            signal: abandon.signal,
+          });
+          if (response.status !== 200) return response.status >= 500;
+          body = await response.text();
+        } catch (error) {
+          return true;
+        } finally {
+          clearTimeout(timeLimit);
+        }
+        const remoteConfig = readRemoteConfig(body);
+        if (remoteConfig !== undefined) this.remoteConfig = remoteConfig;
+        return false;
       }
 
       // Whether the buffer holds the max buffer size in effect at this moment, or more
@@ -3548,6 +3637,8 @@
   
         // Store instance globally for access
         window.MoveoOne.instance = instance;
+
+        instance.startRemoteConfig();
   
         return instance;
       },
