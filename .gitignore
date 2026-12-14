@@ -39,3 +39,7 @@ skills-lock.json
 
 # Local design notes
 GLOSSARY.md
+
+# Local specs, tickets and decision records (name internal services; this repository is public)
+.scratch/
+docs/
