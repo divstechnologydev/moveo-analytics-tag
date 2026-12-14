@@ -75,7 +75,10 @@ test("predict without a usable model id returns invalid_model_id without any net
 });
 
 test.describe("latency report", () => {
-  test("is sent after predict, with client tag, when calculateLatency is left on", async ({ page, server }) => {
+  test("is sent after predict, with client tag, the timeout used and Remote Config version 0, when calculateLatency is left on", async ({
+    page,
+    server,
+  }) => {
     const sessionId = await openPage(page, server);
 
     await predict(page, "model-1");
@@ -89,20 +92,26 @@ test.describe("latency report", () => {
       session_id: sessionId,
       client: "tag",
       total_execution_time_ms: expect.any(Number),
-      latency_data: {},
+      latency_data: { predict_timeout_ms: "500", remote_config_version: "0" },
     });
     await page.waitForTimeout(300);
     expect(server.requestsTo("latency")).toHaveLength(1);
   });
 
-  test("is sent after a predict that timed out", async ({ page, server }) => {
-    await openPage(page, server);
+  test("is sent after a predict that timed out, with the timeout used and Remote Config version 0", async ({ page, server }) => {
+    const sessionId = await openPage(page, server);
     server.respond("predict", { hold: true });
 
     await predict(page, "model-1");
     const report = await server.waitForRequest("latency", undefined, { timeoutMs: 2000 });
 
-    expect(report.json).toMatchObject({ model_id: "model-1", client: "tag" });
+    expect(report.json).toEqual({
+      model_id: "model-1",
+      session_id: sessionId,
+      client: "tag",
+      total_execution_time_ms: expect.any(Number),
+      latency_data: { predict_timeout_ms: "500", remote_config_version: "0" },
+    });
     expect(report.json.total_execution_time_ms).toBeGreaterThanOrEqual(480);
   });
 

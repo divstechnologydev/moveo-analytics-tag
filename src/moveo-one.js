@@ -3393,8 +3393,9 @@
         return `${eventType}_${finalHash}`;
       }
 
-      // Async method to send latency data to prediction-latency endpoint
-      async sendLatencyData(modelId, sessionId, totalExecutionTimeMs) {
+      // Async method to send latency data to prediction-latency endpoint. `usedSettings` is what
+      // the call used, taken when it started: its predict timeout and the Remote Config version.
+      async sendLatencyData(modelId, sessionId, totalExecutionTimeMs, usedSettings) {
         try {
           const latencyEndpoint = `${DOLPHIN_URL}/api/prediction-latency`;
           
@@ -3403,7 +3404,11 @@
             session_id: sessionId,
             client: "tag",
             total_execution_time_ms: totalExecutionTimeMs,
-            latency_data: {} // Empty object as requested
+            // Text holding a whole number, as the SDKs send them
+            latency_data: {
+              predict_timeout_ms: String(usedSettings.predictTimeout),
+              remote_config_version: String(usedSettings.remoteConfigVersion)
+            }
           };
 
           // Send latency data asynchronously without affecting client performance
@@ -3428,8 +3433,11 @@
       async internalPredict(modelId, sessionId) {
         // Start timing for latency tracking
         const startTime = performance.now();
+        // Everything this call uses and reports is read once, now: a Remote Config that arrives
+        // during the call applies to the next one
         const predictTimeout = this.settingInEffect("predictTimeout");
         const trackLatency = this.settingInEffect("calculateLatency");
+        const usedSettings = { predictTimeout, remoteConfigVersion: this.remoteConfig.version };
         
         try {
           // Validate inputs
@@ -3549,7 +3557,7 @@
           if (trackLatency) {
             // Use setTimeout to ensure this doesn't block the response
             setTimeout(() => {
-              this.sendLatencyData(modelId.trim(), sessionId.trim(), totalExecutionTimeMs);
+              this.sendLatencyData(modelId.trim(), sessionId.trim(), totalExecutionTimeMs, usedSettings);
             }, 0);
           }
           
@@ -3569,7 +3577,7 @@
             // Send latency data for timeout errors if enabled (non-blocking)
             if (trackLatency) {
               setTimeout(() => {
-                this.sendLatencyData(modelId.trim(), sessionId.trim(), totalExecutionTimeMs);
+                this.sendLatencyData(modelId.trim(), sessionId.trim(), totalExecutionTimeMs, usedSettings);
               }, 0);
             }
             
