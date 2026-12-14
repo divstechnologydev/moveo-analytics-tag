@@ -1,5 +1,6 @@
 // The Options an Integrator sets in `MoveoOne.init`: predictTimeout, maxBufferSize and flushInterval.
 const { test, expect, TOKEN } = require("./support/fixtures");
+const { clickButton, clicksIn } = require("./support/end-user");
 
 /** Starts `MoveoOne.predict` on the page without waiting for it; `predictionOf` reads how it ended. */
 const startPredict = (page) =>
@@ -71,15 +72,7 @@ test.describe("predictTimeout", () => {
   }
 });
 
-/** The End User clicks the page's button `times` times in quick succession; each click is one tracked event. */
-const clickButton = (page, times) =>
-  page.evaluate((times) => {
-    const button = document.getElementById("count");
-    for (let i = 0; i < times; i++) button.click();
-  }, times);
-
 const hasClicks = (request) => request.json.events.some((event) => event.prop.eA === "click");
-const clicksIn = (events) => events.filter((event) => event.prop.eA === "click");
 
 test.describe("maxBufferSize", () => {
   /** Opens the quiet page with `initArguments` (source text) and waits until the Session has started and the page is still. */
@@ -193,18 +186,24 @@ test("events sent at once and the send on leaving the page ignore maxBufferSize 
   server.pagesInit(TOKEN, { maxBufferSize: 5000, flushInterval: 300000 });
   await page.goto(`${server.siteOrigin}/quiet.html`);
   await server.waitForEvent((event) => event.type === "start_session");
-  // A link to another host, which the End User follows without leaving this page
+  // A link to another host and a link to a file, which the End User follows without leaving this page
   await page.evaluate((href) => {
-    document.body.insertAdjacentHTML("beforeend", `<a id="partner" href="${href}">Our partner</a>`);
-    document.getElementById("partner").addEventListener("click", (event) => event.preventDefault());
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      `<a id="partner" href="${href}">Our partner</a> <a id="price-list" href="/files/prices.pdf">Price list</a>`
+    );
+    document.querySelectorAll("#partner, #price-list").forEach((link) => link.addEventListener("click", (event) => event.preventDefault()));
   }, `${new URL(server.apiUrl).origin}/blank.html`);
   await page.waitForTimeout(300);
 
   await clickButton(page, 3);
   await page.click("#partner");
+  await page.click("#price-list");
 
   const outbound = await server.waitForEvent((event) => event.prop.eT === "outbound_link", { timeoutMs: 1500 });
   expect(outbound.prop.eA).toBe("click");
+  const download = await server.waitForEvent((event) => event.prop.eT === "download", { timeoutMs: 1500 });
+  expect(download.prop.eV).toBe("prices.pdf");
   await page.waitForTimeout(300);
   expect(buttonClicksIn(server.events())).toHaveLength(0);
 

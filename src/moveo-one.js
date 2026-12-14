@@ -63,8 +63,8 @@
       constructor(token, options = {}) {
         this.token = token;
         this.buffer = [];
-        // What decides the settings, apart from the built-in defaults
-        this.config = { options: readOptions(options) };
+        // The Options the Integrator set; a setting that is not among them has its built-in default
+        this.options = readOptions(options);
         this.context = "WEB_STATIC";
         this.type = "STATIC_WEBSITE";
         this.storageSource = "local";
@@ -131,8 +131,13 @@
   
       // The value of a setting in effect at this moment: the Option if set, otherwise the built-in default
       settingInEffect(setting) {
-        const option = this.config.options[setting];
+        const option = this.options[setting];
         return option !== undefined ? option : NUMERIC_SETTINGS[setting].builtIn;
+      }
+
+      // Whether the buffer holds the max buffer size in effect at this moment, or more
+      bufferIsFull() {
+        return this.buffer.length >= this.settingInEffect("maxBufferSize");
       }
 
       // Helper method to get reliable path
@@ -697,7 +702,7 @@
   
       // Helper method
       flushOrRecord(force = false) {
-        if (force || this.buffer.length >= this.settingInEffect("maxBufferSize")) {
+        if (force || this.bufferIsFull()) {
           this.flush();
         }
       }
@@ -724,7 +729,7 @@
   
         this.buffer.push(event);
   
-        if (this.buffer.length >= this.settingInEffect("maxBufferSize")) {
+        if (this.bufferIsFull()) {
           if (this.started) {
             this.flush();
           } else {
@@ -922,7 +927,7 @@
           this.processPendingImmediateEvents(); // ✅ Process any pending immediate events
   
           // Force flush any oversized buffer that was waiting
-          if (this.buffer.length >= this.settingInEffect("maxBufferSize")) {
+          if (this.bufferIsFull()) {
             this.flush();
           }
 
@@ -946,7 +951,7 @@
           this.processPendingImmediateEvents(); // ✅ Process any pending immediate events
   
           // Force flush any oversized buffer that was waiting
-          if (this.buffer.length >= this.settingInEffect("maxBufferSize")) {
+          if (this.bufferIsFull()) {
             this.flush();
           }
   
@@ -1064,7 +1069,7 @@
         this.processPendingImmediateEvents(); // ✅ Process any pending immediate events
   
         // Force flush any oversized buffer that was waiting
-        if (this.buffer.length >= this.settingInEffect("maxBufferSize")) {
+        if (this.bufferIsFull()) {
           this.flush();
         }
   

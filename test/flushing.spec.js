@@ -1,14 +1,6 @@
 // When buffered events reach the Event Service: at 100 events, every 5 seconds, and when the page is left.
 const { test, expect, TOKEN } = require("./support/fixtures");
-
-/** The End User clicks the page's button `times` times in quick succession; each click is one tracked event. */
-const clickButton = (page, times) =>
-  page.evaluate((times) => {
-    const button = document.getElementById("count");
-    for (let i = 0; i < times; i++) button.click();
-  }, times);
-
-const clicksIn = (events) => events.filter((event) => event.prop.eA === "click");
+const { clickButton, clicksIn } = require("./support/end-user");
 
 test("100 tracked events are flushed at once with the Token; fewer wait for the 5-second flush", async ({ page, server }) => {
   await page.goto(`${server.siteOrigin}/quiet.html`);
