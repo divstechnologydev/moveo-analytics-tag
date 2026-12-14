@@ -2,35 +2,7 @@
 // the received value is used if set, otherwise the Option, otherwise the built-in default.
 const { test, expect, TOKEN } = require("./support/fixtures");
 const { clickButton, clicksIn, hasClicks, sent, startPredict, predictionOf, timedOutAfter } = require("./support/end-user");
-
-const isRemoteConfig = (response) => new URL(response.url()).pathname === "/api/remote-config";
-
-/** Resolves once the page has the answer to a Remote Config request and has had a moment to take it in. */
-async function takenIn(page, answered) {
-  await (await answered).finished();
-  await page.waitForTimeout(100);
-}
-
-/**
- * Opens the quiet page with the Event Service answering `remoteConfig` (an object, or the text of
- * a JSON body), and resolves once the Tag has received it. `initArguments` is source text.
- */
-async function openWith(page, server, remoteConfig, initArguments = `"${TOKEN}"`) {
-  server.respond("remoteConfig", { body: remoteConfig, headers: { "Content-Type": "application/json" } });
-  server.pagesRun(`window.moveo = MoveoOne.init(${initArguments});`);
-  const answered = page.waitForResponse(isRemoteConfig);
-  await page.goto(`${server.siteOrigin}/quiet.html`);
-  await takenIn(page, answered);
-}
-
-/** Answers the Remote Config request the server is holding and resolves once the Tag has received it. */
-async function releaseRemoteConfig(page, server, remoteConfig) {
-  const answered = page.waitForResponse(isRemoteConfig);
-  server.release("remoteConfig", { body: remoteConfig });
-  await takenIn(page, answered);
-}
-
-const initWith = (options) => (options ? `"${TOKEN}", ${options}` : `"${TOKEN}"`);
+const { openWith, releaseRemoteConfig, initWith } = require("./support/remote-config");
 
 const timedPredict = (page) =>
   page.evaluate(async () => {
@@ -203,7 +175,6 @@ test("each value is decided on its own: a field of the wrong type and fields the
       version: 7,
       predict_timeout_ms: "800", // a number given as text: ignored, the Option stays
       max_buffer_size: 20,
-      logging_enabled: true, // not obeyed yet
       sampling_rate: 0.5,
       api_url: elsewhere,
       event_address: elsewhere,
@@ -330,5 +301,64 @@ test.describe("a Remote Config that arrives while the page is open", () => {
     expect(sent(server, "click")).toHaveLength(0);
     await page.clock.runFor(1);
     await expect.poll(() => sent(server, "click")).toHaveLength(1);
+  });
+});
+
+test.describe("latency_tracking_enabled", () => {
+  /** Whether a predict on the page is followed by a latency report. */
+  async function reportsLatency(page, server) {
+    const before = server.requestsTo("latency").length;
+    const result = await page.evaluate(() => MoveoOne.predict("model-1"));
+    expect(result.status).toBe("success");
+    await page.waitForTimeout(700);
+    return server.requestsTo("latency").length > before;
+  }
+
+  // [the value as written in the answer, or null when the answer does not have the field; the Options; whether reports are sent]
+  for (const [received, options, reported] of [
+    ["true", "{ calculateLatency: false }", true], // a received value comes before the Option
+    ["false", "{ calculateLatency: true }", false],
+    ["false", null, false],
+    ["true", null, true],
+    [null, "{ calculateLatency: false }", false], // not set remotely: the Option
+    [null, null, true], // set nowhere: on
+    // Not true or false: the field is ignored, and the Option or the default applies
+    ['"false"', null, true],
+    ["0", null, true],
+    ["null", null, true],
+    ['"true"', "{ calculateLatency: false }", false],
+    ["1", "{ calculateLatency: false }", false],
+    // An Option that is not true or false is ignored as before
+    [null, '{ calculateLatency: "false" }', true],
+    [null, "{ calculateLatency: 0 }", true],
+  ]) {
+    const answer = received === null ? "no value" : received;
+    test(`${answer} received with ${options || "no Options"}: a latency report is ${reported ? "sent" : "not sent"}`, async ({
+      page,
+      server,
+      pageOutput,
+    }) => {
+      const field = received === null ? "" : `, "latency_tracking_enabled": ${received}`;
+      await openWith(page, server, `{ "version": 3${field}, "predict_timeout_ms": 900 }`, initWith(options));
+
+      expect(await reportsLatency(page, server)).toBe(reported);
+
+      // The rest of the answer is in use whatever the field held
+      server.respond("predict", { hold: true });
+      expect(await page.evaluate(() => MoveoOne.predict("model-1"))).toEqual(timedOutAfter(900));
+      expect(pageOutput.lines).toEqual([]);
+      expect(pageOutput.errors).toEqual([]);
+    });
+  }
+
+  test("a value that arrives while the page is open applies to the next predict", async ({ page, server }) => {
+    server.respond("remoteConfig", { hold: true });
+    await page.goto(`${server.siteOrigin}/quiet.html`);
+    await server.waitForRequest("remoteConfig");
+    expect(await reportsLatency(page, server)).toBe(true);
+
+    await releaseRemoteConfig(page, server, { version: 4, latency_tracking_enabled: false });
+
+    expect(await reportsLatency(page, server)).toBe(false);
   });
 });
