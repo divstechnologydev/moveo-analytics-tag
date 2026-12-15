@@ -8,7 +8,7 @@ This release adds Remote Config: your organization can change the script's setti
 
 #### Remote Config
 
-Your organization can now set five of the script's settings in the [Moveo One App](https://app.moveo.one/), in the organization's settings (admin role required):
+Your organization can now set five of the script's settings in the Moveo One App, in the organization's settings (admin role required):
 
 | Setting | Range |
 |---|---|
@@ -33,7 +33,7 @@ Your organization can now set five of the script's settings in the [Moveo One Ap
 - `logging`: `true` or `false`, default `false`. The log prints short messages only: never the token, and never what a visitor typed or clicked.
 - `remoteConfigEnabled`: pass `false` to turn Remote Config off. It is on by default.
 
-The defaults are the values the script used before this release, so a website that sets none of these options behaves as before. A number outside its range is clamped to the nearest limit, and a value of the wrong type is ignored. A value set in Remote Config overrides the first four of these and `calculateLatency`.
+The defaults are the values the script used before this release, so a website that sets none of these options behaves as before. A number outside its range is clamped to the nearest limit, and a value of the wrong type is ignored, as if the option were not set. A value set in Remote Config overrides the first four of these and `calculateLatency`.
 
 A large `maxBufferSize` or a long `flushInterval` means more events are waiting to be sent when a visitor leaves a page, and browsers limit how much a page can send at that moment.
 
@@ -41,7 +41,7 @@ A large `maxBufferSize` or a long `flushInterval` means more events are waiting 
 
 A website that changes nothing can observe the following once 1.1.0 is live:
 
-- **One new request per tab, at most every 5 minutes.** It fetches your organization's Remote Config. To turn it off, add `remoteConfigEnabled: false` to the options of `MoveoOne.init`. The script then makes no Remote Config request and keeps nothing in `sessionStorage`.
+- **One new request per tab, at most every 5 minutes.** It fetches your organization's Remote Config from the host events already go to, with the browser's preflight before it, and is retried once, 5 seconds later, if it fails in a way that may be momentary. To turn it off, add `remoteConfigEnabled: false` to the options of `MoveoOne.init`. The script then makes no Remote Config request and keeps nothing in `sessionStorage`.
 - **One new `sessionStorage` entry,** `moveo-remote-config`. It holds the settings received, the Remote Config version, the time it was fetched and a short fingerprint that tells tokens apart: no personal data, and not the token itself. The browser removes it when the tab is closed.
 - **The script reports version 1.1.0,** in the `libVersion` of its events and from `MoveoOne.getLibVersion()`. The number matches the Moveo One iOS, Android, Flutter, React Native and JavaScript libraries that support Remote Config.
 - **Values already set for your organization take effect.** If your organization has already set a Remote Config, for example for a Moveo One app library, those values apply to your website from the moment 1.1.0 is live. Until your organization sets something, nothing changes.

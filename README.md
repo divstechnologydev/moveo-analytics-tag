@@ -64,7 +64,7 @@ The tag and its options are the same as for any other site; no Next.js-specific 
 
 - Load it **once**, in the root layout (App Router) or `_app.js` (Pages Router), typically with `next/script`. Any strategy works (`beforeInteractive`, `afterInteractive`, `lazyOnload`).
 - Call `MoveoOne.init(...)` **after the script has loaded**. With `afterInteractive` or `lazyOnload` the script loads asynchronously, so use the `onLoad` callback instead of a plain inline `<script>`.
-- All options (`type`, `appVersion`, `storageSource`, `userDataKeys`, `exclude_detailed_tracking`, `calculateLatency`, `predictTimeout`, `maxBufferSize`, `flushInterval`, `logging`, `remoteConfigEnabled`) behave exactly as described above. Route tracking is on for both `STATIC_WEBSITE` and `WEB_APP`.
+- All options (`type`, `appVersion`, `storageSource`, `userDataKeys`, `exclude_detailed_tracking`, `calculateLatency`, `predictTimeout`, `maxBufferSize`, `flushInterval`, `logging`, `remoteConfigEnabled`) behave exactly as described in this README. Route tracking is on for both `STATIC_WEBSITE` and `WEB_APP`.
 - [Remote Config](#remote-config) is fetched when `MoveoOne.init` is called, not on client-side route changes, so a change made to it reaches the app at the next full reload.
 
 ```jsx
@@ -143,7 +143,7 @@ If you don't pass an option, the following defaults apply:
 
 For the five settings marked in the last column (`calculateLatency`, `predictTimeout`, `maxBufferSize`, `flushInterval`, `logging`), a value your organization sets in [Remote Config](#remote-config) overrides the value set in `init`. See [Precedence](#precedence).
 
-A number outside its range is clamped to the nearest limit, and a value of the wrong type is ignored, so the default applies. For example, `maxBufferSize: 20000` is used as `5000`, and `predictTimeout: '800'` (a string, not a number) is ignored, so the predict timeout is 500 milliseconds. A number with a fractional part, such as `predictTimeout: 750.5`, is not a whole number and is ignored too. With `logging` on, the script prints a line for each value it clamped or ignored. `init` never throws because of an option.
+A number outside its range is clamped to the nearest limit, and a value of the wrong type is ignored: the option is treated as not set. For example, `maxBufferSize: 20000` is used as `5000`, and `predictTimeout: '800'` (a string, not a number) is ignored, so the predict timeout is the default 500 milliseconds (unless your organization sets one in Remote Config). A number with a fractional part, such as `predictTimeout: 750.5`, is not a whole number and is ignored too. With `logging` on, the script prints a line for each value it clamped or ignored. `init` never throws because of an option.
 
 A large `maxBufferSize` or a long `flushInterval` means more events are waiting to be sent when a visitor leaves a page. The script sends them as the page is left, and browsers limit how much a page can send at that moment, so the larger the values, the greater the risk that some of those events are not sent. The same holds when large values are set in Remote Config.
 
@@ -173,7 +173,7 @@ Remote Config lets you change how the script behaves on your website without cha
 
 ### Where to set it
 
-Remote Config is set in the [Moveo One App](https://app.moveo.one/), in the settings of your organization. Changing it requires the admin role on the organization; other members can see the current values. No change to your website is needed: the script picks up whatever is set there.
+Remote Config is set in the Moveo One App, in the settings of your organization. Changing it requires the admin role on the organization; other members can see the current values. No change to your website is needed: the script picks up whatever is set there.
 
 ### What it controls
 
@@ -217,7 +217,7 @@ A change made to Remote Config reaches a visitor:
 - at once in a new tab;
 - for a single-page app, at the next full reload of the page. A page that is never reloaded keeps the values of its first load.
 
-Once fetched, a value applies on that page from the next time it is used: the predict timeout at the next `predict` call, the max buffer size at the next tracked event, the flush interval the next time the script schedules sending, and logging and latency tracking at once. On the first page load in a tab, the values set in `init` and the defaults apply until the fetch returns.
+Once fetched, a value applies on that page from the next time it is used: the predict timeout at the next `predict` call, the max buffer size at the next tracked event, the flush interval the next time the script schedules sending, logging at once, and latency tracking at the next `predict` call. On the first page load in a tab, the values set in `init` and the defaults apply until the fetch returns.
 
 ### What is kept in the browser
 
