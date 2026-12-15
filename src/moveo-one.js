@@ -4,7 +4,7 @@
   
     const API_URL = "{{API_URL}}";
     const DOLPHIN_URL = "{{DOLPHIN_URL}}";
-    const LIB_VERSION = "1.0.23"; // Constant library version - cannot be changed by client
+    const LIB_VERSION = "1.1.0"; // Constant library version - cannot be changed by client
 
     const REDACTED_VALUE = "[REDACTED]";
 

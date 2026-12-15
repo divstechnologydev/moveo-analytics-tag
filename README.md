@@ -64,7 +64,8 @@ The tag and its options are the same as for any other site; no Next.js-specific 
 
 - Load it **once**, in the root layout (App Router) or `_app.js` (Pages Router), typically with `next/script`. Any strategy works (`beforeInteractive`, `afterInteractive`, `lazyOnload`).
 - Call `MoveoOne.init(...)` **after the script has loaded**. With `afterInteractive` or `lazyOnload` the script loads asynchronously, so use the `onLoad` callback instead of a plain inline `<script>`.
-- All options (`type`, `appVersion`, `storageSource`, `userDataKeys`, `exclude_detailed_tracking`) behave exactly as described above. Route tracking is on for both `STATIC_WEBSITE` and `WEB_APP`.
+- All options (`type`, `appVersion`, `storageSource`, `userDataKeys`, `exclude_detailed_tracking`, `calculateLatency`, `predictTimeout`, `maxBufferSize`, `flushInterval`, `logging`, `remoteConfigEnabled`) behave exactly as described above. Route tracking is on for both `STATIC_WEBSITE` and `WEB_APP`.
+- [Remote Config](#remote-config) is fetched when `MoveoOne.init` is called, not on client-side route changes, so a change made to it reaches the app at the next full reload.
 
 ```jsx
 // components/MoveoOne.js — `onLoad` requires a client component
@@ -119,15 +120,32 @@ Example: if your app stores a user identifier under the key `id` in `localStorag
 
 If you don't pass an option, the following defaults apply:
 
-| Option | Default |
-|--------|---------|
-| `type` | `'STATIC_WEBSITE'` |
-| `exclude_detailed_tracking` | `false` if `type` is `'STATIC_WEBSITE'`, `true` if `type` is `'WEB_APP'` (when omitted) |
-| `storageSource` | `'local'` |
-| `userDataKeys` | `[]` |
-| `calculateLatency` | `true` |
+| Option | Default | Allowed values | Remote Config |
+|--------|---------|----------------|---------------|
+| `type` | `'STATIC_WEBSITE'` | `'STATIC_WEBSITE'`, `'WEB_APP'` | |
+| `exclude_detailed_tracking` | `false` if `type` is `'STATIC_WEBSITE'`, `true` if `type` is `'WEB_APP'` (when omitted) | `true`, `false` | |
+| `storageSource` | `'local'` | `'local'`, `'session'` | |
+| `userDataKeys` | `[]` | array of storage key names | |
+| `calculateLatency` | `true` (latency tracking on) | `true`, `false` | a value set in Remote Config overrides it |
+| `predictTimeout` | `500` (milliseconds) | whole number of milliseconds, 100 to 5000 | a value set in Remote Config overrides it |
+| `maxBufferSize` | `100` (events) | whole number of events, 10 to 5000 | a value set in Remote Config overrides it |
+| `flushInterval` | `5000` (milliseconds) | whole number of milliseconds, 1000 to 300000 | a value set in Remote Config overrides it |
+| `logging` | `false` | `true`, `false` | a value set in Remote Config overrides it |
+| `remoteConfigEnabled` | `true` (Remote Config on) | only `false` has an effect: it turns Remote Config off | |
 
 `appVersion` has no default; omit it if you don't want to send an app version.
+
+- **`predictTimeout`**: how long a [`predict`](#prediction-api) call waits for the prediction request before it reports a `timeout`.
+- **`maxBufferSize`**: how many events the script collects before it sends them.
+- **`flushInterval`**: how often the script sends the events it has collected.
+- **`logging`**: whether the script prints what it does in the browser console. The log prints short messages only: never the token, and never what a visitor typed or clicked.
+- **`remoteConfigEnabled`**: whether the script fetches and uses your organization's [Remote Config](#remote-config).
+
+For the five settings marked in the last column (`calculateLatency`, `predictTimeout`, `maxBufferSize`, `flushInterval`, `logging`), a value your organization sets in [Remote Config](#remote-config) overrides the value set in `init`. See [Precedence](#precedence).
+
+A number outside its range is clamped to the nearest limit, and a value of the wrong type is ignored, so the default applies. For example, `maxBufferSize: 20000` is used as `5000`, and `predictTimeout: '800'` (a string, not a number) is ignored, so the predict timeout is 500 milliseconds. A number with a fractional part, such as `predictTimeout: 750.5`, is not a whole number and is ignored too. With `logging` on, the script prints a line for each value it clamped or ignored. `init` never throws because of an option.
+
+A large `maxBufferSize` or a long `flushInterval` means more events are waiting to be sent when a visitor leaves a page. The script sends them as the page is left, and browsers limit how much a page can send at that moment, so the larger the values, the greater the risk that some of those events are not sent. The same holds when large values are set in Remote Config.
 
 ### Complete Configuration Options
 
@@ -139,10 +157,89 @@ If you don't pass an option, the following defaults apply:
     storageSource: 'local',           // default: 'local' — used only when type is 'WEB_APP'
     userDataKeys: [],                 // default: [] — used only when type is 'WEB_APP'
     appVersion: '1.0.0',             // optional; no default
-    calculateLatency: true,           // default: true
+    calculateLatency: true,           // default: true. A value set in Remote Config overrides it.
+    predictTimeout: 500,              // milliseconds, 100 to 5000; default: 500. A value set in Remote Config overrides it.
+    maxBufferSize: 100,               // events, 10 to 5000; default: 100. A value set in Remote Config overrides it.
+    flushInterval: 5000,              // milliseconds, 1000 to 300000; default: 5000. A value set in Remote Config overrides it.
+    logging: false,                   // default: false. A value set in Remote Config overrides it.
+    remoteConfigEnabled: true,        // default: true; pass false to turn Remote Config off
   });
 </script>
 ```
+
+## Remote Config
+
+Remote Config lets you change how the script behaves on your website without changing the website. It is a set of values held in Moveo One for your organization. There is one Remote Config per organization: it applies wherever that organization's token is used, on websites and in the Moveo One libraries for apps alike, and nowhere else.
+
+### Where to set it
+
+Remote Config is set in the [Moveo One App](https://app.moveo.one/), in the settings of your organization. Changing it requires the admin role on the organization; other members can see the current values. No change to your website is needed: the script picks up whatever is set there.
+
+### What it controls
+
+Remote Config can set five of the options you can pass to `MoveoOne.init`:
+
+| Setting | Option in `init` | Remote Config range |
+|---------|------------------|---------------------|
+| Predict timeout | `predictTimeout` | 100 to 5000 ms |
+| Max buffer size | `maxBufferSize` | 10 to 5000 events |
+| Flush interval | `flushInterval` (in milliseconds) | 1 to 300 seconds |
+| Logging | `logging` | on / off |
+| Latency tracking | `calculateLatency` | on / off |
+
+Each setting is independent: your organization can set one remotely and leave the others unset. Nothing else is remotely configurable.
+
+### Precedence
+
+For each of the five settings, the script uses the first of these that is set:
+
+1. the value in **Remote Config**,
+2. the value **set in `init`**,
+3. the **default** (see [Defaults](#defaults)).
+
+A remote value overrides the value set in `init` in both directions. Logging turned on in `init` can be turned off remotely, and latency tracking turned off in `init` can be turned on remotely. If your organization sets nothing in Remote Config, the script behaves exactly as your `init` call and the defaults say.
+
+Remotely enabled logging prints in the browser console of every visitor to your website. It is meant for short diagnostic periods and should be turned off again afterwards.
+
+### When it is fetched
+
+- The script fetches Remote Config in the background when `MoveoOne.init` is called, and at no other time. `init` returns at once, and tracking, sending events and `predict` never wait for the fetch.
+- It fetches at most once every 5 minutes per browser tab. A page loaded in a tab that fetched less than 5 minutes ago uses the values kept from that fetch (see [What is kept in the browser](#what-is-kept-in-the-browser)) and makes no request.
+- If the fetch fails in a way that may be momentary (no connection, no answer in time, a server error), it is retried once, 5 seconds later. If that fails too, the script carries on with the values it already has, and tries again at a later page load. A failure never shows an error on your page.
+- Route changes in a single-page app do not fetch, and neither does showing a tab again.
+- The request goes to the same host the script already sends events to, so a website with a Content Security Policy does not have to allow a new address.
+
+### How long a change takes to arrive
+
+A change made to Remote Config reaches a visitor:
+
+- at their first page load after the values kept in their tab are 5 minutes old;
+- at once in a new tab;
+- for a single-page app, at the next full reload of the page. A page that is never reloaded keeps the values of its first load.
+
+Once fetched, a value applies on that page from the next time it is used: the predict timeout at the next `predict` call, the max buffer size at the next tracked event, the flush interval the next time the script schedules sending, and logging and latency tracking at once. On the first page load in a tab, the values set in `init` and the defaults apply until the fetch returns.
+
+### What is kept in the browser
+
+After a successful fetch, the script keeps one `sessionStorage` entry, named `moveo-remote-config`. It holds the settings received, the version of the Remote Config, the time it was fetched and a short fingerprint that tells tokens apart. It holds no personal data, and not the token itself. `sessionStorage` belongs to one tab, so the browser removes the entry when the tab is closed.
+
+If `sessionStorage` cannot be used (blocked storage, some private browsing modes), the script keeps nothing and fetches on every page load, with no error.
+
+### Turning Remote Config off
+
+Remote Config is on by default. To turn it off, pass `remoteConfigEnabled: false` to `init`:
+
+```html
+<script>
+  const moveo = MoveoOne.init('YOUR_TOKEN_HERE', {
+    remoteConfigEnabled: false
+  });
+</script>
+```
+
+Only the value `false` turns it off. When it is off, the script makes no Remote Config request, keeps nothing in `sessionStorage` (and removes the entry an earlier page may have left), and only the values set in `init` and the defaults apply.
+
+The changes a website that sets nothing can notice in version 1.1.0 are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Custom data attributes (optional)
 
@@ -315,6 +412,22 @@ MoveoOne.predict('your-model-id')
 }
 ```
 
+The `timeout` status states the predict timeout that applied to that call: 500 milliseconds by default, and a different number when the timeout is set with `predictTimeout` or in Remote Config. See [Predict Timeout](#predict-timeout).
+
+## Predict Timeout
+
+The predict timeout is configurable and defaults to **500 milliseconds**, the value it was fixed at in versions before 1.1.0. It is the time from the start of the prediction request until the script abandons it and returns the `timeout` status.
+
+```html
+<script>
+  const moveo = MoveoOne.init('YOUR_TOKEN_HERE', {
+    // Predict timeout, in milliseconds. Allowed range: 100 to 5000.
+    // A value set in Remote Config overrides this one.
+    predictTimeout: 800
+  });
+</script>
+```
+
 ## Performance Optimizations
 
 The library includes several optimizations to make predict requests as fast as possible:
@@ -327,7 +440,7 @@ The library includes several optimizations to make predict requests as fast as p
 ## Notes
 
 - The `predict` method is **non-blocking** and won't affect your website's performance
-- All requests have a 500-millisecond timeout to prevent hanging
+- Every prediction request has a timeout to prevent hanging: **500 milliseconds** by default, configurable with the `predictTimeout` option or in Remote Config. See [Predict Timeout](#predict-timeout)
 - The method automatically uses the current session ID and sends all buffered events to the prediction service
 - **423 responses are normal pending states** - models may need time to load or validate
 - The method returns a Promise, so you can use async/await or .then()/.catch()
@@ -342,6 +455,10 @@ The library automatically tracks prediction request latency when `calculateLaten
 - **Automatic**: Tracks execution time from request start to response completion
 - **Silent**: Errors in latency tracking are handled silently and won't impact your application
 - **Performance-focused**: Uses browser timing APIs for accurate measurements
+
+Each latency report also records the predict timeout that applied to the call and the version of the Remote Config in use.
+
+A value set in [Remote Config](#remote-config) overrides `calculateLatency`: latency tracking turned off here can be turned on remotely, and the other way round.
 
 ### Disabling Latency Tracking
 
@@ -378,5 +495,7 @@ npx playwright test --headed               # watch the browser
 - `test/support/`: the Tag build, the test server (`tag-server.js`), the Playwright fixtures, and helpers for what an End User does on the test pages and for answering the Remote Config request.
 - `test/pages/`: the pages the tests open, a multi-page website (`site/`) and a single-page app that changes the path with the history API (`app/`).
 - `test/released/`: the source of the Tag as last released. `released-parity.spec.js` runs it and the current Tag through the same pages and End User actions and requires the same events from both, apart from times, Session ids and `libVersion`. When a version is released, replace the file with that version's source.
+
+The library version is written twice: in `package.json` and in `LIB_VERSION` in `src/moveo-one.js`. `version.spec.js` requires the Tag to report the version in `package.json`, so raise both together, and add the release's notes to `CHANGELOG.md`.
 
 Nothing under `test/` is deployed. The deploy workflows upload only the minified `src/moveo-one.js`.
