@@ -4,10 +4,172 @@
   
     const API_URL = "{{API_URL}}";
     const DOLPHIN_URL = "{{DOLPHIN_URL}}";
-    const LIB_VERSION = "1.0.23"; // Constant library version - cannot be changed by client
-    const LOGGING_ENABLED = false; // Enable/disable console logging
+    const LIB_VERSION = "1.1.0"; // Constant library version - cannot be changed by client
 
     const REDACTED_VALUE = "[REDACTED]";
+
+    // The five settings: the key of each in the object given to MoveoOne.init, its name in the
+    // log, its field in a Remote Config and the built-in default used when it is not set. A
+    // setting whose default is true or false is on or off; the others are whole numbers within
+    // min and max. This is the only place the ranges are written, for Options and for received
+    // values alike; they must agree with the ranges of the other Moveo One clients.
+    const SETTINGS = {
+      calculateLatency: { label: "Latency tracking", remoteField: "latency_tracking_enabled", builtIn: true },
+      predictTimeout: { label: "Predict timeout", remoteField: "predict_timeout_ms", min: 100, max: 5000, unit: "ms", builtIn: 500 },
+      maxBufferSize: { label: "Max buffer size", remoteField: "max_buffer_size", min: 10, max: 5000, unit: " events", builtIn: 100 },
+      flushInterval: { label: "Flush interval", remoteField: "flush_interval_ms", min: 1000, max: 300000, unit: "ms", builtIn: 5000 },
+      logging: { label: "Logging", remoteField: "logging_enabled", builtIn: false },
+    };
+
+    const isOnOff = (setting) => typeof SETTINGS[setting].builtIn === "boolean";
+
+    // A value given for a setting: true or false for one that is on or off, a whole number
+    // clamped to the setting's range for the others. Anything else is not a value: undefined.
+    function settingFrom(setting, value) {
+      if (isOnOff(setting)) return typeof value === "boolean" ? value : undefined;
+      if (!Number.isInteger(value)) return undefined;
+      const { min, max } = SETTINGS[setting];
+      return Math.min(max, Math.max(min, value));
+    }
+
+    // The Option that turns Remote Config off. It is not one of the settings: nothing received
+    // can change it, and only the boolean false has an effect.
+    const REMOTE_CONFIG_SWITCH = "remoteConfigEnabled";
+
+    // Every key of the object given to MoveoOne.init that is an Option
+    const OPTION_KEYS = [...Object.keys(SETTINGS), REMOTE_CONFIG_SWITCH];
+
+    // The Options among the keys of the object given to MoveoOne.init. A key that is not given,
+    // or whose value is not usable, is left out, so "not set" differs from "set to the default".
+    // `note` receives a line for the log for each value that is not used as given.
+    function readOptions(given, note) {
+      const options = {};
+      const ignored = (key, expected) => note(`Option ${key} ignored: not ${expected}`);
+      const switchGiven = given[REMOTE_CONFIG_SWITCH];
+      if (typeof switchGiven === "boolean") options[REMOTE_CONFIG_SWITCH] = switchGiven;
+      else if (switchGiven !== undefined) ignored(REMOTE_CONFIG_SWITCH, "true or false");
+      Object.keys(SETTINGS).forEach((setting) => {
+        const requested = given[setting];
+        if (requested === undefined) return;
+        const value = settingFrom(setting, requested);
+        if (value === undefined) {
+          ignored(setting, isOnOff(setting) ? "true or false" : "a whole number");
+          return;
+        }
+        if (value !== requested) {
+          note(`Option ${setting}: ${requested} is outside ${SETTINGS[setting].min} to ${SETTINGS[setting].max}, using ${value}`);
+        }
+        options[setting] = value;
+      });
+      return options;
+    }
+
+    // What went wrong, as text for the log: the error's message, never the error itself
+    function failureText(error) {
+      return (error && error.message) || "unknown error";
+    }
+
+    // Remote Config is asked for on the host events are sent to, so it needs no address of its own
+    const REMOTE_CONFIG_PATH = "/api/remote-config";
+    const REMOTE_CONFIG_TIME_LIMIT_MS = 10000; // for the whole request, body included
+    const REMOTE_CONFIG_RETRY_DELAY_MS = 5000;
+
+    // The address the Remote Config is asked for, or undefined when the built-in event address
+    // cannot be read as one. Nothing received at run time takes part in it.
+    function remoteConfigAddress() {
+      try {
+        const address = new URL(REMOTE_CONFIG_PATH, new URL(API_URL).origin);
+        address.searchParams.set("platform", "tag");
+        address.searchParams.set("lib_version", LIB_VERSION);
+        return address.href;
+      } catch (error) {
+        return undefined;
+      }
+    }
+
+    // The Remote Config in use before one is received in this Launch: version 0 with nothing set
+    const NO_REMOTE_CONFIG = { version: 0 };
+
+    // What a text holds if it is the JSON of an object, otherwise undefined
+    function jsonObjectIn(text) {
+      let parsed;
+      try {
+        parsed = JSON.parse(text);
+      } catch (error) {
+        return undefined;
+      }
+      return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : undefined;
+    }
+
+    // The Remote Config in the object an answer or a Saved Copy holds, with each setting under the
+    // name its Option has. A field that is missing or of the wrong type is left out, without
+    // discarding the rest; fields the Tag does not know are not read. A version that is not a
+    // whole number from 0 up, as the contract has it, is read as 0.
+    function readRemoteConfig(received) {
+      const version = received.version;
+      const remoteConfig = { version: Number.isSafeInteger(version) && version >= 0 ? version : 0 };
+      Object.keys(SETTINGS).forEach((setting) => {
+        const value = settingFrom(setting, received[SETTINGS[setting].remoteField]);
+        if (value !== undefined) remoteConfig[setting] = value;
+      });
+      return remoteConfig;
+    }
+
+    // The Saved Copy: the last Remote Config this tab received, kept in its sessionStorage so that
+    // a later Launch in the tab can use it without asking again, for 5 minutes. The key and the
+    // 5 minutes are fixed here; no Option and nothing received changes them.
+    const SAVED_COPY_KEY = "moveo-remote-config";
+    const SAVED_COPY_YOUNG_FOR_MS = 5 * 60 * 1000;
+
+    // The Saved Copy of the Token with this fingerprint: its Remote Config, read with the same
+    // checks as a received one because the entry is not trusted; its age in milliseconds, which
+    // is negative when its time is in the future; and whether it is young enough to spare the
+    // request. A time in the future tells nothing of the age, so such a copy is not young.
+    // Undefined when there is none: no entry, one that is not of the expected shape, one for
+    // another Token, or no sessionStorage to read.
+    function readSavedCopy(tokenFingerprint) {
+      let text;
+      try {
+        text = window.sessionStorage.getItem(SAVED_COPY_KEY);
+      } catch (error) {
+        return undefined;
+      }
+      const entry = jsonObjectIn(text);
+      if (entry === undefined || entry.token_fingerprint !== tokenFingerprint || !Number.isFinite(entry.fetched_at)) {
+        return undefined;
+      }
+      const ageMs = Date.now() - entry.fetched_at;
+      return { remoteConfig: readRemoteConfig(entry), ageMs, young: ageMs >= 0 && ageMs < SAVED_COPY_YOUNG_FOR_MS };
+    }
+
+    // Keeps `remoteConfig`, received now, as the Saved Copy of the Token with this fingerprint:
+    // one entry with the version and the settings under their Remote Config field names, the
+    // time and the fingerprint. Where sessionStorage is missing or refuses, nothing is kept and
+    // nothing is thrown: returns what went wrong as text for the log, otherwise nothing.
+    function writeSavedCopy(remoteConfig, tokenFingerprint) {
+      const entry = { version: remoteConfig.version };
+      Object.keys(SETTINGS).forEach((setting) => {
+        if (remoteConfig[setting] !== undefined) entry[SETTINGS[setting].remoteField] = remoteConfig[setting];
+      });
+      entry.fetched_at = Date.now();
+      entry.token_fingerprint = tokenFingerprint;
+      try {
+        window.sessionStorage.setItem(SAVED_COPY_KEY, JSON.stringify(entry));
+        return undefined;
+      } catch (error) {
+        return failureText(error);
+      }
+    }
+
+    // Removes the Saved Copy, if there is one. Where sessionStorage is missing or refuses, there
+    // is nothing more to do, and nothing is thrown.
+    function removeSavedCopy() {
+      try {
+        window.sessionStorage.removeItem(SAVED_COPY_KEY);
+      } catch (error) {
+        // nothing to remove, or nothing the Tag may touch
+      }
+    }
 
     // Optional DOM hooks; when absent site-wide, lookups return null / fallbacks and
     // sg, eID, eT, eV, and impression eligibility match pre–Moveo-attribute behavior.
@@ -32,11 +194,22 @@
      * Core MoveoOne Web Tracker
      */
     class MoveoOneWeb {
-      constructor(token) {
+      constructor(token, options = {}) {
         this.token = token;
         this.buffer = [];
-        this.flushInterval = 5000;
-        this.maxThreshold = 100;
+        // The Options the Integrator set; a setting that is not among them has its built-in default
+        // A line for each value that was clamped or ignored, logged with the values in effect
+        this.optionNotes = [];
+        this.options = readOptions(options, (line) => this.optionNotes.push(line));
+        // The Saved Copy this Launch began with, if any. Read here and at no other moment. With
+        // Remote Config off it is not read, and one an earlier page left is removed.
+        if (this.remoteConfigIsOn()) {
+          this.savedCopy = readSavedCopy(this.tokenFingerprint());
+        } else {
+          removeSavedCopy();
+        }
+        // The Remote Config in use. It is replaced as a whole, never changed field by field.
+        this.remoteConfig = this.savedCopy ? this.savedCopy.remoteConfig : NO_REMOTE_CONFIG;
         this.context = "WEB_STATIC";
         this.type = "STATIC_WEBSITE";
         this.storageSource = "local";
@@ -56,9 +229,6 @@
   
         // Additional metadata - flexible key-value pairs
         this.additionalMeta = {};
-
-        // Latency tracking configuration
-        this.calculateLatency = true; // Default to true
   
         // Track viewport size for resize events
         this.currentViewport = {
@@ -89,10 +259,163 @@
         this._userDataSyncTimer = null;
         this._userDataSyncAttempts = 0;
   
-        // Start flush interval
-        setInterval(() => this.flush(), this.flushInterval);
+        this.scheduleFlush();
+      }
+
+      // Flush the buffer after the flush interval in effect now, and again after each flush.
+      // One firing is scheduled at a time, so a new flush interval applies from the next scheduling.
+      scheduleFlush() {
+        setTimeout(() => {
+          this.scheduleFlush();
+          this.flush();
+        }, this.settingInEffect("flushInterval"));
       }
   
+      // The value of a setting in effect at this moment and where it comes from: the Remote
+      // Config if it sets one, otherwise the Option if set, otherwise the built-in default
+      settingAndSource(setting) {
+        const remote = this.remoteConfig[setting];
+        if (remote !== undefined) return { value: remote, source: "Remote Config" };
+        const option = this.options[setting];
+        if (option !== undefined) return { value: option, source: "Option" };
+        return { value: SETTINGS[setting].builtIn, source: "default" };
+      }
+
+      settingInEffect(setting) {
+        return this.settingAndSource(setting).value;
+      }
+
+      // Whether Remote Config is on: unless the Integrator set the Option to false. Fixed for the
+      // page, since the Options are read once, when the instance is made.
+      remoteConfigIsOn() {
+        return this.options[REMOTE_CONFIG_SWITCH] !== false;
+      }
+
+      // The Tag's log: one line of text in the console, printed only if logging is in effect at
+      // this moment. Everything the Tag prints under the logging setting goes through here.
+      // Callers give a message only: never an event, what an End User typed or clicked, or an
+      // error object. The Token is taken out here, because a browser may quote it in the message
+      // of an error (a Token that cannot be sent as a header).
+      log(message) {
+        if (!this.settingInEffect("logging")) return;
+        const text = typeof this.token === "string" && this.token ? message.split(this.token).join("[Token]") : message;
+        console.log(`MoveoOne: ${text}`);
+      }
+
+      // Logs the Options that were not used as given, the Remote Config version and each setting
+      // in effect with its source. Called at init and whenever a Remote Config is received, so the
+      // lines are also there when it is the Remote Config that turns logging on.
+      logSettings() {
+        this.optionNotes.forEach((line) => this.log(line));
+        const values = Object.keys(SETTINGS).map((setting) => {
+          const { value, source } = this.settingAndSource(setting);
+          const shown = isOnOff(setting) ? (value ? "on" : "off") : `${value}${SETTINGS[setting].unit}`;
+          return `${SETTINGS[setting].label}: ${shown} (${source}).`;
+        });
+        this.log([`Remote Config version ${this.remoteConfig.version}.`, ...values].join(" "));
+      }
+
+      // Logs how a request the Tag does not wait for ended, if it failed: an answer that is not a
+      // success by its HTTP status, a request with no answer by its error's message.
+      logIfFailed(what, request) {
+        request.then(
+          (response) => {
+            if (!response.ok) this.log(`${what}: HTTP status ${response.status}`);
+          },
+          (error) => this.log(`${what}: ${failureText(error)}`)
+        );
+      }
+
+      // Ask for the Remote Config in the background, unless a young Saved Copy is in use. Called
+      // once, by MoveoOne.init: this is the only moment a Launch decides to fetch. Nothing waits
+      // for the answer and nothing here throws. A failure that may pass is followed by one more
+      // attempt, and that one by none.
+      startRemoteConfig() {
+        if (!this.remoteConfigIsOn()) {
+          this.log("Remote Config is off (remoteConfigEnabled: false): it is not fetched and no Saved Copy is kept.");
+          return;
+        }
+        const saved = this.savedCopy;
+        if (saved) {
+          const age = saved.ageMs < 0 ? "its time is in the future" : `${Math.floor(saved.ageMs / 1000)}s old`;
+          this.log(`Saved Copy of the Remote Config in use, ${age}: ${saved.young ? "no request in this Launch" : "fetching a new one"}.`);
+          if (saved.young) return;
+        } else {
+          this.log("No Saved Copy of the Remote Config: fetching it.");
+        }
+        const address = remoteConfigAddress();
+        if (address === undefined) {
+          this.log("Remote Config not fetched: the built-in event address cannot be read as an address.");
+          return;
+        }
+        this.fetchRemoteConfig(address).then((failure) => {
+          if (!failure) return;
+          if (!failure.mayPass) {
+            this.log(`Remote Config fetch failed: ${failure.reason}. It is not retried.`);
+            return;
+          }
+          this.log(`Remote Config fetch failed: ${failure.reason}. One retry in ${REMOTE_CONFIG_RETRY_DELAY_MS}ms.`);
+          setTimeout(() => {
+            this.fetchRemoteConfig(address).then((again) => {
+              if (again) this.log(`Remote Config retry failed: ${again.reason}. It is not retried again.`);
+            });
+          }, REMOTE_CONFIG_RETRY_DELAY_MS);
+        });
+      }
+
+      // One request for the Remote Config. An answer that holds one puts it in use; anything else
+      // leaves the one in use as it is. Never rejects. Resolves with nothing when a Remote Config
+      // was received, otherwise with the failure: its reason as text for the log, and whether it
+      // may pass: no response (which is also how a refused redirect and a refused preflight
+      // look), the time limit, or a 5xx status.
+      async fetchRemoteConfig(address) {
+        // The Tag's own timer: it limits the request as a whole, up to the last byte of the body
+        const abandon = new AbortController();
+        const timeLimit = setTimeout(() => abandon.abort(), REMOTE_CONFIG_TIME_LIMIT_MS);
+        let body;
+        try {
+          const response = await fetch(address, {
+            method: "GET",
+            headers: { Authorization: this.token },
+            credentials: "omit", // no cookies
+            redirect: "error", // the Token goes to the Event Service only
+            cache: "no-store", // neither answered from the browser's HTTP cache nor kept in it
+            signal: abandon.signal,
+          });
+          if (response.status !== 200) {
+            return { reason: `HTTP status ${response.status}`, mayPass: response.status >= 500 };
+          }
+          body = await response.text();
+        } catch (error) {
+          const reason = abandon.signal.aborted
+            ? `no response within ${REMOTE_CONFIG_TIME_LIMIT_MS}ms`
+            : `no response (${failureText(error)})`;
+          return { reason, mayPass: true };
+        } finally {
+          clearTimeout(timeLimit);
+        }
+        const received = jsonObjectIn(body);
+        if (received === undefined) return { reason: "the response is not a JSON object", mayPass: false };
+        const remoteConfig = readRemoteConfig(received);
+        this.remoteConfig = remoteConfig;
+        const notSaved = writeSavedCopy(remoteConfig, this.tokenFingerprint());
+        this.log(`Remote Config version ${remoteConfig.version} received.`);
+        if (notSaved) this.log(`Saved Copy not written: ${notSaved}`);
+        this.logSettings();
+        return undefined;
+      }
+
+      // What the Saved Copy carries in place of the Token, to tell one Token's copy from another's.
+      // It protects nothing: the Token is readable in the page's source.
+      tokenFingerprint() {
+        return this.hashString(String(this.token));
+      }
+
+      // Whether the buffer holds the max buffer size in effect at this moment, or more
+      bufferIsFull() {
+        return this.buffer.length >= this.settingInEffect("maxBufferSize");
+      }
+
       // Helper method to get reliable path
       getCurrentPath() {
         const pathname = window.location.pathname;
@@ -176,9 +499,7 @@
           return "Unknown";
         } catch (error) {
           // If any error occurs during platform detection, return "Unknown"
-          if (LOGGING_ENABLED) {
-            console.warn("MoveoOne: Error during platform detection:", error);
-          }
+          this.log(`Error during platform detection: ${failureText(error)}`);
           return "Unknown";
         }
       }
@@ -216,9 +537,7 @@
           // Final fallback
           return "Unknown";
         } catch (error) {
-          if (LOGGING_ENABLED) {
-            console.warn("MoveoOne: Error during language detection:", error);
-          }
+          this.log(`Error during language detection: ${failureText(error)}`);
           return "Unknown";
         }
       }
@@ -254,9 +573,7 @@
           // Final fallback
           return "Unknown";
         } catch (error) {
-          if (LOGGING_ENABLED) {
-            console.warn("MoveoOne: Error during timezone detection:", error);
-          }
+          this.log(`Error during timezone detection: ${failureText(error)}`);
           return "Unknown";
         }
       }
@@ -319,9 +636,7 @@
       initialize() {
         // Prevent multiple initialize() calls
         if (this.initialized) {
-          if (LOGGING_ENABLED) {
-            console.warn("MoveoOne: Already initialized, ignoring duplicate initialize() call");
-          }
+          this.log("Already initialized, ignoring duplicate initialize() call");
           return;
         }
         
@@ -372,13 +687,9 @@
           // Add to head to establish connection early
           document.head.appendChild(preconnectLink);
           
-          if (LOGGING_ENABLED) {
-            console.log('MoveoOne: DNS prefetch and preconnect established for prediction service:', preconnectUrl);
-          }
+          this.log(`DNS prefetch and preconnect established for prediction service: ${preconnectUrl}`);
         } catch (error) {
-          if (LOGGING_ENABLED) {
-            console.warn('MoveoOne: Failed to establish preconnect:', error);
-          }
+          this.log(`Failed to establish preconnect: ${failureText(error)}`);
         }
       }
 
@@ -420,32 +731,24 @@
               });
 
               const warmupTime = performance.now() - warmupStartTime;
-              if (LOGGING_ENABLED) {
-                console.log(`MoveoOne: Warmup successful - ${response.status} in ${warmupTime.toFixed(1)}ms for ${healthEndpoint}`);
-              }
+              this.log(`Warmup successful - ${response.status} in ${warmupTime.toFixed(1)}ms for ${healthEndpoint}`);
               
               // Mark warmup as completed for future predict requests
               this.warmupCompleted = true;
               this.warmupTime = warmupTime;
             } catch (error) {
               const warmupTime = performance.now() - warmupStartTime;
-              if (LOGGING_ENABLED) {
-                console.warn(`MoveoOne: Warmup failed after ${warmupTime.toFixed(1)}ms:`, error.message);
-              }
+              this.log(`Warmup failed after ${warmupTime.toFixed(1)}ms: ${failureText(error)}`);
               
               // Mark warmup as failed but don't retry to avoid performance impact
               this.warmupCompleted = false;
             }
           });
 
-          if (LOGGING_ENABLED) {
-            console.log('MoveoOne: Prediction service warmup scheduled (zero performance impact)');
-          }
+          this.log("Prediction service warmup scheduled (zero performance impact)");
         } catch (error) {
           // Silently fail - warmup is optional
-          if (LOGGING_ENABLED) {
-            console.warn('MoveoOne: Warmup scheduling failed:', error);
-          }
+          this.log(`Warmup scheduling failed: ${failureText(error)}`);
         }
       }
   
@@ -655,7 +958,7 @@
   
       // Helper method
       flushOrRecord(force = false) {
-        if (force || this.buffer.length >= this.maxThreshold) {
+        if (force || this.bufferIsFull()) {
           this.flush();
         }
       }
@@ -682,16 +985,12 @@
   
         this.buffer.push(event);
   
-        if (this.buffer.length >= this.maxThreshold) {
+        if (this.bufferIsFull()) {
           if (this.started) {
             this.flush();
           } else {
             // Wait for session to start, increase threshold temporarily
-            if (LOGGING_ENABLED) {
-              console.warn(
-                "MoveoOne: Buffer threshold reached before session started, waiting..."
-              );
-            }
+            this.log("Buffer threshold reached before session started, waiting...");
           }
         }
       }
@@ -745,7 +1044,7 @@
   
         // For outbound links and page unloads, we need maximum reliability
         // Use fetch with keepalive and additional optimizations
-        fetch(API_URL, {
+        this.logIfFailed("Failed to send an event at once", fetch(API_URL, {
           method: "POST",
           headers: {
             Authorization: this.token,
@@ -755,11 +1054,7 @@
           keepalive: true, // Ensures request completes even if page unloads
           // Additional options for better reliability
           signal: AbortSignal.timeout(3000), // 3 second timeout for faster response
-        }).catch((error) => {
-          if (LOGGING_ENABLED) {
-            console.error("MoveoOne Immediate Error:", error);
-          }
-        });
+        }));
       }
   
       loadUserDataFromStorage() {
@@ -777,9 +1072,7 @@
             }
           }
         } catch (e) {
-          if (LOGGING_ENABLED) {
-            console.warn("MoveoOne: Could not read user data from storage", e);
-          }
+          this.log(`Could not read user data from storage: ${failureText(e)}`);
         }
         return result;
       }
@@ -851,9 +1144,7 @@
             ipAddress: data.ip || "Unknown",
           }))
           .catch((err) => {
-            if (LOGGING_ENABLED) {
-              console.warn("MoveoOne: Failed to get IP address", err);
-            }
+            this.log(`Failed to get IP address: ${failureText(err)}`);
             return { ipAddress: "Unknown" };
           });
       }
@@ -861,9 +1152,7 @@
       async start() {
         // Prevent multiple start() calls
         if (this.started) {
-          if (LOGGING_ENABLED) {
-            console.warn("MoveoOne: Session already started, ignoring duplicate start() call");
-          }
+          this.log("Session already started, ignoring duplicate start() call");
           return;
         }
         
@@ -880,7 +1169,7 @@
           this.processPendingImmediateEvents(); // ✅ Process any pending immediate events
   
           // Force flush any oversized buffer that was waiting
-          if (this.buffer.length >= this.maxThreshold) {
+          if (this.bufferIsFull()) {
             this.flush();
           }
 
@@ -904,7 +1193,7 @@
           this.processPendingImmediateEvents(); // ✅ Process any pending immediate events
   
           // Force flush any oversized buffer that was waiting
-          if (this.buffer.length >= this.maxThreshold) {
+          if (this.bufferIsFull()) {
             this.flush();
           }
   
@@ -1022,7 +1311,7 @@
         this.processPendingImmediateEvents(); // ✅ Process any pending immediate events
   
         // Force flush any oversized buffer that was waiting
-        if (this.buffer.length >= this.maxThreshold) {
+        if (this.bufferIsFull()) {
           this.flush();
         }
   
@@ -1465,9 +1754,7 @@
           return text.length > 100 ? text.substring(0, 97) + "..." : text;
         } catch (error) {
           // Fallback for any unexpected errors
-          if (LOGGING_ENABLED) {
-            console.warn("MoveoOne: Error getting element text:", error);
-          }
+          this.log(`Error getting element text: ${failureText(error)}`);
           return "";
         }
       }
@@ -1547,9 +1834,7 @@
           return text;
         } catch (error) {
           // Fallback for any unexpected errors
-          if (LOGGING_ENABLED) {
-            console.warn("MoveoOne: Error getting element full text:", error);
-          }
+          this.log(`Error getting element full text: ${failureText(error)}`);
           return "";
         }
       }
@@ -2048,9 +2333,7 @@
                     value: filename,
                   });
   
-                  if (LOGGING_ENABLED) {
-                    console.log("MoveoOne: Download tracked -", filename);
-                  }
+                  this.log("Download tracked");
                 } else if (isOutbound) {
                   // Handle outbound link tracking with improved reliability
                   const domain = new URL(url).hostname;
@@ -2064,9 +2347,7 @@
                     value: url,
                   });
   
-                  if (LOGGING_ENABLED) {
-                    console.log("MoveoOne: Outbound link tracked -", domain);
-                  }
+                  this.log("Outbound link tracked");
                   
                   // Let the browser handle navigation naturally (new tab, same tab, etc.)
                   // The trackImmediate method uses keepalive to ensure the request completes
@@ -2113,7 +2394,7 @@
             const dataToSend = [...this.buffer];
             this.buffer = [];
             const data = JSON.stringify({ events: dataToSend });
-            fetch(API_URL, {
+            this.logIfFailed("Failed to send events before unload", fetch(API_URL, {
               method: "POST",
               headers: {
                 Authorization: this.token,
@@ -2122,11 +2403,7 @@
               body: data,
               keepalive: true, // Ensures request completes even if page unloads
               signal: AbortSignal.timeout(5000), // 5 second timeout
-            }).catch((error) => {
-              if (LOGGING_ENABLED) {
-                console.error("MoveoOne Unload Error:", error);
-              }
-            });
+            }));
           }
   
           // Update session timestamp
@@ -2140,7 +2417,7 @@
             const dataToSend = [...this.buffer];
             this.buffer = [];
             const data = JSON.stringify({ events: dataToSend });
-            fetch(API_URL, {
+            this.logIfFailed("Failed to send events on pagehide", fetch(API_URL, {
               method: "POST",
               headers: {
                 Authorization: this.token,
@@ -2149,11 +2426,7 @@
               body: data,
               keepalive: true,
               signal: AbortSignal.timeout(5000),
-            }).catch((error) => {
-              if (LOGGING_ENABLED) {
-                console.error("MoveoOne PageHide Error:", error);
-              }
-            });
+            }));
           }
   
           // Update session timestamp
@@ -2241,9 +2514,7 @@
             }
             this.trackPageView(path);
           } catch (error) {
-            if (LOGGING_ENABLED) {
-              console.warn("MoveoOne: route change tracking failed", error);
-            }
+            this.log(`Route change tracking failed: ${failureText(error)}`);
           }
         };
 
@@ -2369,36 +2640,17 @@
         const dataToSend = [...this.buffer];
         this.buffer = [];
   
-        // Debug logging
-        if (LOGGING_ENABLED) {
-          console.log("MoveoOne: Sending events", dataToSend);
-          dataToSend.forEach((event, index) => {
-            console.log(`Event ${index}:`, {
-              type: event.type,
-              context: event.c,
-              sessionId: event.sId,
-              eA: event.prop.eA,
-              eT: event.prop.eT,
-              eV: event.prop.eV,
-              sc: event.prop.sc,
-              meta: event.meta,
-              additionalMeta: event.additionalMeta,
-            });
-          });
-        }
+        // How many, never the events themselves
+        this.log(`Sending ${dataToSend.length} ${dataToSend.length === 1 ? "event" : "events"}`);
   
-        fetch(API_URL, {
+        this.logIfFailed("Failed to send events", fetch(API_URL, {
           method: "POST",
           headers: {
             Authorization: this.token,
             "Content-Type": "application/json",
           },
           body: JSON.stringify({ events: dataToSend }),
-        }).catch((error) => {
-          if (LOGGING_ENABLED) {
-            console.error("MoveoOne Error:", error);
-          }
-        });
+        }));
       }
   
       // Enhanced click tracking for all elements with text
@@ -2428,16 +2680,7 @@
           
           // Check if we should track this element
           if (!this.shouldTrackElement(interactiveElement)) {
-            // Debug logging for untracked elements
-            if (LOGGING_ENABLED) {
-              console.log("MoveoOne: Element not tracked:", {
-                tagName: interactiveElement.tagName,
-                id: interactiveElement.id,
-                className: interactiveElement.className,
-                text: interactiveElement.textContent?.trim(),
-                visible: interactiveElement.getBoundingClientRect().width > 0 && interactiveElement.getBoundingClientRect().height > 0
-              });
-            }
+            this.log("Click not tracked");
             return;
           }
   
@@ -2492,28 +2735,16 @@
                 return;
               }
             } catch (e) {
-              // If URL parsing fails, log the error and fall back to buffered tracking
-              if (LOGGING_ENABLED) {
-                console.warn(
-                  "MoveoOne: Failed to parse URL for click tracking:",
-                  e
-                );
-              }
+              // If URL parsing fails, fall back to buffered tracking. The error's message is not
+              // logged: some browsers quote the address in it, and the address is what was clicked.
+              this.log("Failed to parse URL for click tracking");
             }
           }
   
           // Use buffered tracking for non-navigation clicks
           this.track("click", data);
           
-          // Debug logging for tracked clicks
-          if (LOGGING_ENABLED) {
-            console.log("MoveoOne: Click tracked:", {
-              tagName: interactiveElement.tagName,
-              id: interactiveElement.id,
-              text: elementText,
-              semanticGroup: data.semanticGroup
-            });
-          }
+          this.log("Click tracked");
         };
   
         // Single document-level listener: clicks bubble to document, so dynamically
@@ -3200,8 +3431,9 @@
         return `${eventType}_${finalHash}`;
       }
 
-      // Async method to send latency data to prediction-latency endpoint
-      async sendLatencyData(modelId, sessionId, totalExecutionTimeMs) {
+      // Async method to send latency data to prediction-latency endpoint. `usedByCall` is what
+      // the call used, taken when it started: its predict timeout and the Remote Config version.
+      async sendLatencyData(modelId, sessionId, totalExecutionTimeMs, usedByCall) {
         try {
           const latencyEndpoint = `${DOLPHIN_URL}/api/prediction-latency`;
           
@@ -3210,11 +3442,15 @@
             session_id: sessionId,
             client: "tag",
             total_execution_time_ms: totalExecutionTimeMs,
-            latency_data: {} // Empty object as requested
+            // Text holding a whole number, as the SDKs send them
+            latency_data: {
+              predict_timeout_ms: String(usedByCall.predictTimeout),
+              remote_config_version: String(usedByCall.remoteConfigVersion)
+            }
           };
 
           // Send latency data asynchronously without affecting client performance
-          fetch(latencyEndpoint, {
+          this.logIfFailed("Failed to send latency data", fetch(latencyEndpoint, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
@@ -3223,18 +3459,11 @@
             body: JSON.stringify(latencyPayload),
             keepalive: true, // Ensure request completes even if page unloads
             signal: AbortSignal.timeout(5000) // 5 second timeout
-          }).catch((error) => {
-            // Silently handle errors to not affect client performance
-            if (LOGGING_ENABLED) {
-              console.warn('MoveoOne: Failed to send latency data:', error);
-            }
-          });
+          }));
 
         } catch (error) {
           // Silently handle errors to not affect client performance
-          if (LOGGING_ENABLED) {
-            console.warn('MoveoOne: Error in latency tracking:', error);
-          }
+          this.log(`Error in latency tracking: ${failureText(error)}`);
         }
       }
 
@@ -3242,6 +3471,18 @@
       async internalPredict(modelId, sessionId) {
         // Start timing for latency tracking
         const startTime = performance.now();
+        // Everything this call uses and reports is read once, now: a Remote Config that arrives
+        // during the call applies to the next one
+        const predictTimeout = this.settingInEffect("predictTimeout");
+        const trackLatency = this.settingInEffect("calculateLatency");
+        const usedByCall = { predictTimeout, remoteConfigVersion: this.remoteConfig.version };
+        // Sends the latency report of this call if latency tracking is on, without delaying its result
+        const reportLatency = (totalExecutionTimeMs) => {
+          if (!trackLatency) return;
+          setTimeout(() => {
+            this.sendLatencyData(modelId.trim(), sessionId.trim(), totalExecutionTimeMs, usedByCall);
+          }, 0);
+        };
         
         try {
           // Validate inputs
@@ -3264,7 +3505,7 @@
 
           // Make the HTTP request with timeout and error handling
           const controller = new AbortController();
-          const timeoutId = setTimeout(() => controller.abort(), 500); // 500 millisecond timeout
+          const timeoutId = setTimeout(() => controller.abort(), predictTimeout);
 
           const response = await fetch(endpoint, {
             method: 'POST',
@@ -3357,13 +3598,7 @@
           // Calculate total execution time
           const totalExecutionTimeMs = Math.round(performance.now() - startTime);
           
-          // Send latency data asynchronously if enabled (non-blocking)
-          if (this.calculateLatency) {
-            // Use setTimeout to ensure this doesn't block the response
-            setTimeout(() => {
-              this.sendLatencyData(modelId.trim(), sessionId.trim(), totalExecutionTimeMs);
-            }, 0);
-          }
+          reportLatency(totalExecutionTimeMs);
           
           return {
             success: true,
@@ -3378,17 +3613,12 @@
           
           // Handle different types of errors
           if (error.name === 'AbortError') {
-            // Send latency data for timeout errors if enabled (non-blocking)
-            if (this.calculateLatency) {
-              setTimeout(() => {
-                this.sendLatencyData(modelId.trim(), sessionId.trim(), totalExecutionTimeMs);
-              }, 0);
-            }
+            reportLatency(totalExecutionTimeMs);
             
             return {
               success: false,
               status: 'timeout',
-              message: 'Request timed out after 500 milliseconds'
+              message: `Request timed out after ${predictTimeout} milliseconds`
             };
           }
 
@@ -3401,9 +3631,7 @@
           }
 
           // Log unexpected errors in development
-          if (LOGGING_ENABLED) {
-            console.error('MoveoOne: Unexpected error in predict method:', error);
-          }
+          this.log(`Unexpected error in predict method: ${failureText(error)}`);
 
           return {
             success: false,
@@ -3419,21 +3647,19 @@
       init: function (token, options = {}) {
         // Prevent multiple initializations
         if (window.MoveoOne.instance) {
-          if (LOGGING_ENABLED) {
-            console.warn("MoveoOne: Already initialized, returning existing instance");
-          }
+          window.MoveoOne.instance.log("Already initialized, returning existing instance");
           return window.MoveoOne.instance;
         }
         
-        const instance = new MoveoOneWeb(token);
+        const instance = new MoveoOneWeb(token, options);
 
         // Validate and set type (default STATIC_WEBSITE, allowed WEB_APP)
         const allowedTypes = ["STATIC_WEBSITE", "WEB_APP"];
         const requestedType = options.type ?? "STATIC_WEBSITE";
         instance.type = allowedTypes.includes(requestedType) ? requestedType : "STATIC_WEBSITE";
-        if (requestedType !== instance.type && LOGGING_ENABLED) {
-          console.warn(
-            `MoveoOne: Invalid type "${requestedType}" ignored. Using "${instance.type}". Allowed: ${allowedTypes.join(", ")}.`
+        if (requestedType !== instance.type) {
+          instance.log(
+            `Invalid type "${requestedType}" ignored. Using "${instance.type}". Allowed: ${allowedTypes.join(", ")}.`
           );
         }
 
@@ -3441,9 +3667,9 @@
         const allowedStorageSources = ["local", "session"];
         const requestedStorage = options.storageSource ?? "local";
         instance.storageSource = allowedStorageSources.includes(requestedStorage) ? requestedStorage : "local";
-        if (requestedStorage !== instance.storageSource && LOGGING_ENABLED) {
-          console.warn(
-            `MoveoOne: Invalid storageSource "${requestedStorage}" ignored. Using "${instance.storageSource}". Allowed: ${allowedStorageSources.join(", ")}.`
+        if (requestedStorage !== instance.storageSource) {
+          instance.log(
+            `Invalid storageSource "${requestedStorage}" ignored. Using "${instance.storageSource}". Allowed: ${allowedStorageSources.join(", ")}.`
           );
         }
         const rawKeys = Array.isArray(options.userDataKeys) ? options.userDataKeys : [];
@@ -3456,31 +3682,23 @@
           instance.exclude_detailed_tracking = requestedExclude;
         } else {
           instance.exclude_detailed_tracking = defaultExcludeDetailed;
-          if (requestedExclude !== undefined && LOGGING_ENABLED) {
-            console.warn(
-              `MoveoOne: exclude_detailed_tracking must be a boolean; using default for type (${defaultExcludeDetailed}).`
+          if (requestedExclude !== undefined) {
+            instance.log(
+              `exclude_detailed_tracking must be a boolean; using default for type (${defaultExcludeDetailed}).`
             );
           }
         }
   
         // Define allowed meta fields (libVersion is automatically included and protected)
-        const allowedMetaFields = ["appVersion", "calculateLatency"];
+        const allowedMetaFields = ["appVersion", ...OPTION_KEYS];
   
         // Validate and set only allowed meta values
         Object.keys(options).forEach((key) => {
           if (key === "type" || key === "storageSource" || key === "userDataKeys" || key === "exclude_detailed_tracking") return; // Already applied above
           if (allowedMetaFields.includes(key)) {
-            switch (key) {
-              case "appVersion":
-                if (typeof options[key] === "string") {
-                  instance.meta.appVersion = options[key];
-                }
-                break;
-              case "calculateLatency":
-                if (typeof options[key] === "boolean") {
-                  instance.calculateLatency = options[key];
-                }
-                break;
+            // The Options were read when the instance was made
+            if (key === "appVersion" && typeof options[key] === "string") {
+              instance.meta.appVersion = options[key];
             }
           } else if (key === "libVersion") {
             console.warn(
@@ -3499,6 +3717,9 @@
   
         // Store instance globally for access
         window.MoveoOne.instance = instance;
+
+        instance.startRemoteConfig();
+        instance.logSettings();
   
         return instance;
       },

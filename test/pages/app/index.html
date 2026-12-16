@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Orchard Planner</title>
+    <link rel="icon" href="data:,">
+    <style>
+      body { font-family: sans-serif; margin: 0; }
+      header, main { padding: 24px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <nav>
+        <button id="go-home" data-route="/app/">Home</button>
+        <button id="go-plots" data-route="/app/plots">Plots</button>
+        <button id="go-settings" data-route="/app/settings" data-replace>Settings</button>
+      </nav>
+    </header>
+    <main id="view"></main>
+    <script>
+      // A single-page app: every path is this document, and moving between views
+      // changes the path with the history API without loading a page.
+      const views = {
+        "/app/": "<h1>Planner</h1><p>Your season at a glance.</p><button id=\"new-task\">New task</button>",
+        "/app/plots": "<h1>Plots</h1><p>Three plots, 240 trees.</p><button id=\"add-plot\">Add plot</button>",
+        "/app/settings": "<h1>Settings</h1><p>Units and reminders.</p><button id=\"save\">Save</button>",
+      };
+      const render = () => {
+        document.getElementById("view").innerHTML = views[location.pathname] || views["/app/"];
+      };
+      document.querySelectorAll("[data-route]").forEach((button) => {
+        button.addEventListener("click", () => {
+          const method = button.hasAttribute("data-replace") ? "replaceState" : "pushState";
+          history[method]({}, "", button.dataset.route);
+          render();
+        });
+      });
+      window.addEventListener("popstate", render);
+      render();
+    </script>
+    <script src="/tag.js"></script>
+    <script>/* MoveoOne.init */</script>
+  </body>
+</html>

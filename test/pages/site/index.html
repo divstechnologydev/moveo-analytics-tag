@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Orchard Supplies</title>
+    <link rel="icon" href="data:,">
+    <style>
+      body { font-family: sans-serif; margin: 0; }
+      header, section, footer { padding: 24px; }
+      .spacer { height: 1400px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <nav>
+        <a id="nav-home" href="/site/index.html">Home</a>
+        <a id="nav-about" href="/site/about.html">About us</a>
+      </nav>
+    </header>
+    <section id="hero">
+      <h1>Tools for small orchards</h1>
+      <p>Everything a grower needs from pruning to harvest.</p>
+      <button id="add-to-cart">Add to cart</button>
+    </section>
+    <section id="newsletter">
+      <h2>Stay in touch</h2>
+      <form onsubmit="return false">
+        <label for="topic">Topic</label>
+        <select id="topic" name="topic">
+          <option value="pruning">Pruning</option>
+          <option value="harvest">Harvest</option>
+        </select>
+        <label for="email">Email</label>
+        <input id="email" name="email" type="email" placeholder="you@example.com">
+        <input id="note" name="note" type="text" placeholder="Anything else?">
+      </form>
+    </section>
+    <div class="spacer"></div>
+    <section id="reviews">
+      <h2>What growers say</h2>
+      <p>The ladder is the best I have owned.</p>
+      <button id="more-reviews">More reviews</button>
+    </section>
+    <footer>
+      <a id="footer-about" href="/site/about.html">About Orchard Supplies</a>
+    </footer>
+    <script src="/tag.js"></script>
+    <script>/* MoveoOne.init */</script>
+  </body>
+</html>

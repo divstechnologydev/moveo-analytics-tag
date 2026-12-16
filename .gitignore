@@ -4,6 +4,9 @@ node_modules/
 # Build output
 dist/
 
+# Test output
+test-results/
+
 # Environment files
 .env
 .env.local
@@ -31,3 +34,15 @@ pids
 *.pid
 *.seed
 *.pid.lock 
+
+# Agent skills (installed locally via `npx skills`)
+.claude/skills/
+.agents/
+skills-lock.json
+
+# Local design notes
+GLOSSARY.md
+
+# Local specs, tickets and decision records (name internal services; this repository is public)
+.scratch/
+docs/
